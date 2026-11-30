@@ -139,11 +139,16 @@ async function sendToAltertable(
     return;
   }
 
-  if (response.status < 200 || response.status >= 300) {
-    throw new RetryError(
-      `Failed with ${response.status}: ${await response.text()}`
-    );
+  if (response.status >= 200 && response.status < 300) {
+    return;
   }
+
+  const message = `Failed with ${response.status}: ${await response.text()}`;
+  const isRejected = response.status >= 400 && response.status < 500;
+  if (isRejected && response.status !== 429) {
+    throw new ValidationError(message);
+  }
+  throw new RetryError(message);
 }
 
 function buildTrackPayload(event: SegmentTrackEvent): Payload {
@@ -158,6 +163,7 @@ function buildTrackPayload(event: SegmentTrackEvent): Payload {
     timestamp: event.timestamp,
     distinct_id: event.userId || event.anonymousId,
     device_id: event.context?.device?.id,
+    insert_id: event.messageId,
   };
 
   // Add anonymous_id if user is identified
@@ -185,6 +191,7 @@ function buildIdentifyPayload(event: SegmentIdentifyEvent): Payload {
     distinct_id: distinctId,
     anonymous_id: anonymousId,
     device_id: event.context?.device?.id,
+    insert_id: event.messageId,
   };
 
   // Include context properties in traits
@@ -199,6 +206,7 @@ function buildAliasPayload(event: SegmentAliasEvent): Payload {
     timestamp: event.timestamp,
     distinct_id: event.previousId,
     device_id: event.context?.device?.id,
+    insert_id: event.messageId,
   };
 }
 
