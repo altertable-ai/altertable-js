@@ -34,7 +34,7 @@
   "devDependencies": {
     "@types/bun": "1.4.3",
     "@types/node": "26.6.3",
-    "@vitest/coverage-v8": "4.1.11",
+    "@vitest/coverage-v8": "4.1.12",
     "acorn": "8.15.0",
     "jsdom": "27.2.0",
     "knip": "6.32.2",
@@ -43,10 +43,10 @@
     "oxlint-tsgolint": "7.0.2003",
     "tsdown": "0.23.1",
     "typescript": "7.0.2",
-    "vitest": "4.1.11"
+    "vitest": "4.1.12"
   },
   "resolutions": {
     "esbuild": "0.25.4",
-    "brace-expansion": "2.0.2"
+    "brace-expansion": "2.1.7"
   }
 }
