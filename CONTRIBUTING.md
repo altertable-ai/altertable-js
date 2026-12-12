@@ -77,3 +77,16 @@ and Expo plugins discover normal entry points and preserve package entry exports
 `knip.jsonc` adds the native fixture copied into temporary installations and
 records its dynamically installed runtime plus the Expo plugin's optional OTA
 updates assumption.
+
+## Pinned analytics spec checks
+
+Initialize the `specs` submodule with `git submodule update --init` before
+running repository checks. The integration suite loads the v0.14.0 audience,
+URL-reduction and environment-deprecation fixtures from that pin and exercises
+the built public client against an ephemeral loopback HTTP server. Run it with
+`bun run --filter @altertable/altertable-js build` followed by
+`bunx vitest run --config scripts/integration/vitest.config.ts scripts/integration/spec-fixtures.integration.test.ts`.
+
+These checks cover Node fetch delivery, redirects and retries, not a browser's
+ambient cookie jar or live backend key routing/persistence. Browser transport
+option and storage-isolation tests remain in the core unit suite.
