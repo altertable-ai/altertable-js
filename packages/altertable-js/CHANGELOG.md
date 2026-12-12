@@ -14,6 +14,10 @@
 
 ## [Unreleased]
 
+### Tests
+
+- Reconcile the pinned v0.14.0 analytics spec with existing audience and environment-deprecation behavior, using shared fixtures through the public client and real HTTP delivery.
+
 ### Features
 
 - Add `mode: 'audience'` for audience measurement without browser persistence,

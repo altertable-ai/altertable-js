@@ -6,6 +6,6 @@
   "endOfLine": "lf",
   "printWidth": 80,
   "experimentalSortPackageJson": false,
-  "ignorePatterns": ["**/generated/**", "**/__generated__/**"],
+  "ignorePatterns": ["**/generated/**", "**/__generated__/**", "specs/**"],
   "sortImports": true
 }

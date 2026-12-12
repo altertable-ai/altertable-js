@@ -265,6 +265,7 @@ void [app, invalid];
     ]) {
       run('node', [
         'node_modules/typescript/bin/tsc',
+        '--ignoreConfig',
         '--noEmit',
         '--strict',
         '--module',
