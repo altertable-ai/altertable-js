@@ -36,7 +36,7 @@
     "build": "NODE_ENV=production tsdown",
     "dev": "NODE_ENV=development tsdown --watch",
     "clean": "rm -rf dist",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "test": "vitest run",
     "test:watch": "vitest --watch",
     "coverage": "vitest run --coverage"

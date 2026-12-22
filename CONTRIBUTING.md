@@ -3,7 +3,7 @@
 ## Development Setup
 
 1. Fork and clone the repository
-2. Use Bun 1.4.4 and Node 24.18.0 (see `.bun-version` and `.node-version`). Install dependencies: `bun install`
+2. Use Bun 1.5.0 and Node 24.18.0 (see `.bun-version` and `.node-version`). Install dependencies: `bun install`
 3. Run tests: `bun run test`
 
 ## Making Changes
@@ -17,7 +17,7 @@
 
 ## Code Style
 
-This project uses Oxlint for linting and Oxfmt for formatting. Run `bun run lint` before committing; use `bun run lint:fix` to apply available lint fixes and `bun run format` to format.
+This project uses `bun lint` for linting and `bun fmt` for formatting. Run `bun run lint` before committing; use `bun run lint:fix` to apply available lint fixes and `bun run format` to format.
 
 ## Tests
 
@@ -53,8 +53,8 @@ bun run check:react-native minimum
 bun run check:react-native current
 ```
 
-Typechecking and declaration generation use TypeScript 7.0.2. Package scripts
-use `tsc --noEmit`; source-only build configs keep test helpers out of declarations.
+Declaration generation uses TypeScript 7.0.2. Package scripts
+typecheck with `bun check`; source-only build configs keep test helpers out of declarations.
 tsdown currently labels its TypeScript 7 API experimental; packed-consumer checks
 verify the emitted declarations. The local TypeScript and Vitest base configs
 hold shared defaults; native platform settings remain in their package.

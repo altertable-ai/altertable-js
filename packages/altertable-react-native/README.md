@@ -37,8 +37,8 @@ for device validation instructions.
 Initialize once from your app's async startup, then share the ready client:
 
 ```tsx
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAltertable } from '@altertable/altertable-react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 async function initializeAnalytics() {
   const client = await createAltertable('YOUR_API_KEY', {
@@ -70,12 +70,12 @@ retried by calling `createAltertable()` again with the same storage.
 ### React integration
 
 ```tsx
-import { Button } from 'react-native';
 import {
   AltertableProvider,
   type ReactNativeClient,
   useAltertable,
 } from '@altertable/altertable-react-native';
+import { Button } from 'react-native';
 
 function App({ client }: { client: ReactNativeClient }) {
   return (
@@ -118,8 +118,8 @@ properties, and to track the steps of one funnel. The mapping must match the
 exported `FunnelMapping` type:
 
 ```tsx
-import { Button } from 'react-native';
 import { useAltertable } from '@altertable/altertable-react-native';
+import { Button } from 'react-native';
 
 type AppFunnels = {
   checkout: [

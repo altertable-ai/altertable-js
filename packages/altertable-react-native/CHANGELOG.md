@@ -63,8 +63,8 @@ Requires React Native 0.81+ and React 19.1+. Follow the
 initialize once during app startup:
 
 ```tsx
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAltertable } from '@altertable/altertable-react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 async function initializeAnalytics() {
   const client = await createAltertable('YOUR_API_KEY', {
