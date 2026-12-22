@@ -5,7 +5,7 @@
     "bun": "1.4.4",
     "node": "24.18.0"
   },
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "workspaces": [
     "packages/*",
     "examples/*"
@@ -17,8 +17,8 @@
     "dev:examples": "bun run --parallel --filter './examples/*' dev",
     "clean": "bun run --filter '*' clean",
     "typecheck": "tsc --noEmit && bun run --filter '*' typecheck",
-    "lint": "oxlint --type-aware --deny-warnings .",
-    "lint:fix": "oxlint --type-aware --fix .",
+    "lint": "bun lint --type-aware --deny-warnings .",
+    "lint:fix": "bun lint --no-script --type-aware --fix .",
     "test": "bun run --filter './packages/*' test",
     "test:watch": "bun run --parallel --filter './packages/*' test:watch",
     "coverage": "bun run --parallel --filter './packages/*' coverage",
@@ -32,15 +32,13 @@
     "knip": "knip"
   },
   "devDependencies": {
-    "@types/bun": "1.4.3",
+    "@types/bun": "1.5.0",
     "@types/node": "26.6.3",
     "@vitest/coverage-v8": "4.1.11",
     "acorn": "8.15.0",
     "jsdom": "27.2.0",
     "knip": "6.32.2",
     "oxfmt": "0.71.0",
-    "oxlint": "1.86.0",
-    "oxlint-tsgolint": "7.0.2003",
     "tsdown": "0.23.1",
     "typescript": "7.0.2",
     "vitest": "4.1.11"
