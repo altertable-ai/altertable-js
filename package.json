@@ -32,17 +32,17 @@
     "knip": "knip"
   },
   "devDependencies": {
-    "@types/bun": "1.4.3",
-    "@types/node": "26.6.3",
+    "@types/bun": "1.5.0",
+    "@types/node": "26.6.12",
     "@vitest/coverage-v8": "4.1.11",
-    "acorn": "8.15.0",
+    "acorn": "8.19.2",
     "jsdom": "27.2.0",
-    "knip": "6.32.2",
-    "oxfmt": "0.71.0",
-    "oxlint": "1.86.0",
-    "oxlint-tsgolint": "7.0.2003",
-    "tsdown": "0.23.1",
-    "typescript": "7.0.2",
+    "knip": "6.56.2",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "tsdown": "0.23.11",
+    "typescript": "7.1.2",
     "vitest": "4.1.11"
   },
   "resolutions": {
