@@ -17,11 +17,11 @@ bun add @altertable/altertable-js @altertable/altertable-react
 ## Quick Start
 
 ```tsx
+import { altertable } from '@altertable/altertable-js';
 import {
   AltertableProvider,
   useAltertable,
 } from '@altertable/altertable-react';
-import { altertable } from '@altertable/altertable-js';
 
 // Initialize the core SDK
 altertable.init('YOUR_API_KEY');
@@ -61,9 +61,9 @@ function SignupPage() {
 > For **server-side rendering** (SSR), initialize in a [`useEffect()`](https://react.dev/reference/react/useEffect):
 >
 > ```tsx
-> import { useEffect } from 'react';
 > import { altertable } from '@altertable/altertable-js';
 > import { AltertableProvider } from '@altertable/altertable-react';
+> import { useEffect } from 'react';
 >
 > function App() {
 >   useEffect(() => {
@@ -114,8 +114,8 @@ Provides the Altertable client to the React component tree.
 **Example:**
 
 ```tsx
-import { AltertableProvider } from '@altertable/altertable-react';
 import { altertable } from '@altertable/altertable-js';
+import { AltertableProvider } from '@altertable/altertable-react';
 
 altertable.init('YOUR_API_KEY');
 
