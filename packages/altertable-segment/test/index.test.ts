@@ -7,6 +7,9 @@ declare const RetryError: {
 declare const EventNotSupported: {
   new (message: string): Error;
 };
+declare const ValidationError: {
+  new (message: string): Error;
+};
 
 import {
   onAlias,
@@ -123,6 +126,7 @@ describe('Altertable Segment Destination', () => {
       expect(body.properties.$referer).toBe('https://google.com');
       expect(body.distinct_id).toBe('user-123');
       expect(body.anonymous_id).toBe('anon-456');
+      expect(body.insert_id).toBe('msg-123');
     });
 
     it('should use anonymousId as distinct_id when userId is not present', async () => {
@@ -350,6 +354,77 @@ describe('Altertable Segment Destination', () => {
       );
     });
 
+    it('should throw ValidationError on other 4xx errors', async () => {
+      const event: SegmentTrackEvent = {
+        type: 'track',
+        event: 'Test Event',
+        messageId: 'msg-123',
+        timestamp: '2025-01-15T10:00:00.000Z',
+        userId: 'user-123',
+        properties: {},
+      };
+
+      mockFetch.mockResolvedValue({
+        ok: false,
+        status: 400,
+        text: async () => '{"ok":false,"error_code":"event-name-too-long"}',
+      });
+
+      await expect(onTrack(event, defaultSettings)).rejects.toThrow(
+        ValidationError
+      );
+      await expect(onTrack(event, defaultSettings)).rejects.toThrow(
+        'Failed with 400: {"ok":false,"error_code":"event-name-too-long"}'
+      );
+    });
+
+    it('should throw RetryError on every 5xx status', async () => {
+      const event: SegmentTrackEvent = {
+        type: 'track',
+        event: 'Test Event',
+        messageId: 'msg-123',
+        timestamp: '2025-01-15T10:00:00.000Z',
+        userId: 'user-123',
+        properties: {},
+      };
+
+      for (const status of [502, 503, 504]) {
+        mockFetch.mockResolvedValue({
+          ok: false,
+          status,
+          text: async () => 'Unavailable',
+        });
+        await expect(onTrack(event, defaultSettings)).rejects.toThrow(
+          RetryError
+        );
+        await expect(onTrack(event, defaultSettings)).rejects.toThrow(
+          `Failed with ${status}: Unavailable`
+        );
+      }
+    });
+
+    it('should skip every 5xx status when skip5xxErrors is enabled', async () => {
+      const event: SegmentTrackEvent = {
+        type: 'track',
+        event: 'Test Event',
+        messageId: 'msg-123',
+        timestamp: '2025-01-15T10:00:00.000Z',
+        userId: 'user-123',
+        properties: {},
+      };
+
+      for (const status of [500, 502, 503]) {
+        mockFetch.mockResolvedValue({
+          ok: false,
+          status,
+          text: async () => 'Unavailable',
+        });
+        await expect(
+          onTrack(event, { ...defaultSettings, skip5xxErrors: true })
+        ).resolves.toBeUndefined();
+      }
+    });
+
     it('should set $ip to 0 when channel is "server" and no IP in context', async () => {
       const event: SegmentTrackEvent = {
         type: 'track',
@@ -443,6 +518,7 @@ describe('Altertable Segment Destination', () => {
       expect(body.traits.$ip).toBe('192.168.1.1');
       expect(body.distinct_id).toBe('user-123');
       expect(body.anonymous_id).toBe('anon-456');
+      expect(body.insert_id).toBe('msg-123');
     });
 
     it('should include context properties in traits', async () => {
@@ -615,6 +691,7 @@ describe('Altertable Segment Destination', () => {
       expect(body.new_user_id).toBe('user-123');
       expect(body.distinct_id).toBe('anon-456');
       expect(body.device_id).toBe('device-abc');
+      expect(body.insert_id).toBe('msg-123');
     });
   });
 

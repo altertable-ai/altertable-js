@@ -13,8 +13,16 @@ class EventNotSupported extends Error {
   }
 }
 
+class ValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ValidationError';
+  }
+}
+
 (global as any).RetryError = RetryError;
 (global as any).EventNotSupported = EventNotSupported;
+(global as any).ValidationError = ValidationError;
 
 // Declare global types for TypeScript
 declare global {
@@ -23,5 +31,8 @@ declare global {
   };
   var EventNotSupported: {
     new (message: string): EventNotSupported;
+  };
+  var ValidationError: {
+    new (message: string): ValidationError;
   };
 }

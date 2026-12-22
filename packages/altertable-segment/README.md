@@ -10,6 +10,8 @@ This package is designed to be used within [Segment's Functions environment](htt
 
 In Segment, create a new Destination Function and copy/paste the content of `dist/index.mjs` file into the editor body.
 
+Segment does not update deployed functions: to upgrade, paste the new `dist/index.mjs` into the existing function.
+
 ## Configuration
 
 The destination requires the following settings:
@@ -32,10 +34,15 @@ The following events throw `EventNotSupported` errors:
 The destination implements automatic retry logic:
 
 - **Network errors**: Throws `RetryError` for connection failures
-- **5xx errors**: Throws `RetryError` for server errors
+- **5xx errors**: Throws `RetryError` for server errors, unless `skip5xxErrors` is enabled
 - **429 errors**: Throws `RetryError` for rate limits
+- **Other 4xx errors**: Throws `ValidationError`, as retrying a rejected payload fails the same way
 
-Segment will automatically retry these errors based on your function settings.
+Segment will automatically retry `RetryError`s based on your function settings.
+
+## Deduplication
+
+Each event's Segment `messageId` is sent as `insert_id`. Altertable drops events whose `insert_id` was already received in the last 7 days, so Segment retries and batch redeliveries are not ingested twice.
 
 ## Development
 

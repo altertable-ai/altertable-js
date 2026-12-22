@@ -141,18 +141,21 @@ async function sendToAltertable(
     throw new RetryError((error as Error).message);
   }
 
+  const statusClass = Math.floor(response.status / 100);
   const skip5XXErrors = settings.skip5xxErrors ?? DEFAULT_SKIP_5XX_ERRORS;
-  if (response.status / 100 === 5 && skip5XXErrors) {
+  if (statusClass === 5 && skip5XXErrors) {
     return undefined;
   }
 
-  if (response.status / 100 !== 2) {
-    throw new RetryError(
-      `Failed with ${response.status}: ${await response.text()}`
-    );
+  if (statusClass === 2) {
+    return response;
   }
 
-  return response;
+  const message = `Failed with ${response.status}: ${await response.text()}`;
+  if (statusClass === 4 && response.status !== 429) {
+    throw new ValidationError(message);
+  }
+  throw new RetryError(message);
 }
 
 function buildTrackPayload(event: SegmentTrackEvent): Record<string, any> {
@@ -167,6 +170,7 @@ function buildTrackPayload(event: SegmentTrackEvent): Record<string, any> {
     timestamp: event.timestamp,
     distinct_id: event.userId || event.anonymousId,
     device_id: event.context?.device?.id,
+    insert_id: event.messageId,
   };
 
   // Add anonymous_id if user is identified
@@ -196,6 +200,7 @@ function buildIdentifyPayload(
     distinct_id: distinctId,
     anonymous_id: anonymousId,
     device_id: event.context?.device?.id,
+    insert_id: event.messageId,
   };
 
   // Include context properties in traits
@@ -210,6 +215,7 @@ function buildAliasPayload(event: SegmentAliasEvent): Record<string, any> {
     timestamp: event.timestamp,
     distinct_id: event.previousId,
     device_id: event.context?.device?.id,
+    insert_id: event.messageId,
   };
 
   return payload;

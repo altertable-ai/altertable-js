@@ -6,6 +6,10 @@ declare global {
   class EventNotSupported extends Error {
     constructor(message: string);
   }
+
+  class ValidationError extends Error {
+    constructor(message: string);
+  }
 }
 
 export {};
