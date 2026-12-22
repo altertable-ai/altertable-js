@@ -70,7 +70,7 @@ bun run test
 | `typecheck`    | Run TypeScript type checking across all packages             |
 | `lint`         | Run `bun lint` across the monorepo                           |
 | `lint:fix`     | Fix lint issues across the monorepo                          |
-| `format`       | Format the monorepo with Oxfmt                               |
+| `format`       | Format the monorepo with `bun fmt`                           |
 | `format:check` | Check formatting across the monorepo                         |
 | `test`         | Run tests across all packages                                |
 | `test:watch`   | Run tests in watch mode across all packages                  |

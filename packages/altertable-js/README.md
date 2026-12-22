@@ -141,8 +141,8 @@ Reuse an existing PostHog implementation without changing its tracking calls.
 Initialize Altertable before PostHog:
 
 ```javascript
-import posthog from 'posthog-js';
 import { altertable } from '@altertable/altertable-js';
+import posthog from 'posthog-js';
 
 altertable.init('ALTERTABLE_KEY', {
   adapters: { posthog },

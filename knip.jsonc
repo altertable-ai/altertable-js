@@ -1,5 +1,6 @@
 {
   "$schema": "./node_modules/knip/schema.json",
+  "ignoreBinaries": ["check", "fmt"],
   "workspaces": {
     ".": {
       // Copied into isolated installations by check-runtime.ts, then bundled by Metro.

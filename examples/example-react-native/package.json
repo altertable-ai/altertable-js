@@ -8,7 +8,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "build": "expo export --platform ios --platform android --output-dir dist",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "clean": "rm -rf dist"
   },
   "dependencies": {

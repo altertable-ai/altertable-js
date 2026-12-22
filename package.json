@@ -2,7 +2,7 @@
   "name": "altertable-js-workspace",
   "private": true,
   "engines": {
-    "bun": "1.4.4",
+    "bun": "1.5.0",
     "node": "24.18.0"
   },
   "packageManager": "bun@1.5.0",
@@ -16,7 +16,7 @@
     "dev:packages": "bun run --parallel --filter './packages/*' dev",
     "dev:examples": "bun run --parallel --filter './examples/*' dev",
     "clean": "bun run --filter '*' clean",
-    "typecheck": "tsc --noEmit && bun run --filter '*' typecheck",
+    "typecheck": "bun check --no-script && bun run --filter '*' typecheck",
     "lint": "bun lint --type-aware --deny-warnings .",
     "lint:fix": "bun lint --no-script --type-aware --fix .",
     "test": "bun run --filter './packages/*' test",
@@ -25,8 +25,8 @@
     "bundlesize": "bun run scripts/package/check-size.ts",
     "check:react-native": "bun run scripts/react-native/check-runtime.ts",
     "test:integration": "vitest run --config scripts/integration/vitest.config.ts",
-    "format": "oxfmt .",
-    "format:check": "oxfmt --check .",
+    "format": "bun fmt .",
+    "format:check": "bun fmt --check .",
     "check": "bun run build && bun run typecheck && bun run lint && bun run knip && bun run format:check && bun run test && bun run check:package",
     "check:package": "bun run bundlesize && bun run scripts/package/check-consumer.ts",
     "knip": "knip"
@@ -38,7 +38,6 @@
     "acorn": "8.15.0",
     "jsdom": "27.2.0",
     "knip": "6.32.2",
-    "oxfmt": "0.71.0",
     "tsdown": "0.23.1",
     "typescript": "7.0.2",
     "vitest": "4.1.11"
