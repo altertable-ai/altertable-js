@@ -207,8 +207,21 @@ function resolveAltertableConfig({
   return hasAdapter ? { ...config, autoCapture: false } : config;
 }
 
+/** Everything init() creates together and replaces together. */
+type Runtime = {
+  batcher: BatcherApi;
+  requester: Requester<EventPayload>;
+  sessionManager: SessionManager;
+  identityStorage: StorageApi;
+  identityStorageKey: string;
+  /** Absent when events are kept in memory only. */
+  eventStorage: StorageApi | undefined;
+  eventStorageKey: string;
+};
+
 export class Altertable {
-  private _batcher: BatcherApi | undefined;
+  /** Present from init(), except while initialization fails. */
+  private _runtime: Runtime | undefined;
   /** The caller's preference, preserved while an adapter forces autocapture off. */
   private _requestedAutoCapture: boolean | undefined;
   private _adapterSubscription: AdapterSubscription | undefined;
@@ -223,31 +236,30 @@ export class Altertable {
   private _unsubscribeLifecycle: (() => void) | undefined;
   private _config = resolveAltertableConfig({});
   private _queue: Queue<QueueItem>;
-  private _isInitialized = false;
   private _lastUrl: string | null;
   private _logger = createDebugLogger('Altertable');
   private _referrer: string | null;
-  private _requesterState: Requester<EventPayload> | undefined;
-  private _sessionManagerState: SessionManager | undefined;
-  private _eventStorage: StorageApi | undefined;
   private _hasExplicitEventPersistence = false;
-  private _identityStorage: StorageApi | undefined;
-  private _eventStorageKey: string | undefined;
-  private _identityStorageKey: string | undefined;
+
+  private get _isInitialized(): boolean {
+    return this._runtime !== undefined;
+  }
+
+  private _requireRuntime(): Runtime {
+    invariant(this._runtime, 'The client is not initialized.');
+    return this._runtime;
+  }
+
+  private get _batcher(): BatcherApi {
+    return this._requireRuntime().batcher;
+  }
 
   private get _requester(): Requester<EventPayload> {
-    invariant(this._requesterState, 'Requester is not available.');
-    return this._requesterState;
+    return this._requireRuntime().requester;
   }
 
   private get _sessionManager(): SessionManager {
-    invariant(this._sessionManagerState, 'Session manager is not available.');
-    return this._sessionManagerState;
-  }
-
-  private _requireBatcher(): BatcherApi {
-    invariant(this._batcher, 'Batcher is not available.');
-    return this._batcher;
+    return this._requireRuntime().sessionManager;
   }
 
   private readonly _platform: Platform;
@@ -302,45 +314,37 @@ export class Altertable {
     this._automaticFlushTask = undefined;
     this._automaticFlushRequested = false;
     this._exiting = false;
-    if (this._isInitialized) {
-      if (this._eventStorage && this._eventStorageKey !== undefined) {
-        this._eventStorage.removeItem(this._eventStorageKey);
-      }
+    if (this._runtime) {
+      this._runtime.eventStorage?.removeItem(this._runtime.eventStorageKey);
       this._queue.clear();
     }
-    this._isInitialized = false;
+    this._runtime = undefined;
 
     this._warnDeprecatedEnvironment(config);
     this._requestedAutoCapture = config.autoCapture;
     this._config = resolvedConfig;
     this._hasExplicitEventPersistence = config.eventPersistence !== undefined;
     const storageKeys = getStorageKeys(apiKey);
-    this._identityStorageKey = storageKeys.session;
-    this._eventStorageKey = storageKeys.events;
     const context = this._platform.getContext();
     this._referrer = context.referrer ?? null;
     this._lastUrl = context.url ?? null;
-    this._identityStorage = selectStorage(
+    const identityStorage = selectStorage(
       this._config.persistence,
       this._storageHandlers
     );
-    this._eventStorage = this._selectEventStorage(
+    const eventStorage = this._selectEventStorage(
       this._config.eventPersistence
     );
     const legacyKeys = getLegacyStorageKeys(apiKey, config.environment);
-    this._identityStorageKey = moveLegacyItem(
-      this._identityStorage,
+    const identityStorageKey = moveLegacyItem(
+      identityStorage,
       legacyKeys.session,
       storageKeys.session
     );
-    if (this._eventStorage) {
-      this._eventStorageKey = moveLegacyItem(
-        this._eventStorage,
-        legacyKeys.events,
-        storageKeys.events
-      );
-    }
-    this._requesterState = new Requester({
+    const eventStorageKey = eventStorage
+      ? moveLegacyItem(eventStorage, legacyKeys.events, storageKeys.events)
+      : storageKeys.events;
+    const requester = new Requester<EventPayload>({
       baseUrl: this._config.baseUrl,
       apiKey,
       requestTimeout: REQUEST_TIMEOUT_MS,
@@ -352,11 +356,14 @@ export class Altertable {
     // Non-retryable failures are logged in _handleSendError and not rethrown, so the
     // batcher does not requeue those chunks. Retryable failures rethrow so batcher.ts
     // can prepend the chunk back onto the buffer.
-    this._batcher = createBatcher({
+    const batcher = createBatcher({
       flushEventThreshold: this._config.flushEventThreshold,
       flushIntervalMs: this._config.flushIntervalMs,
       maxBatchSize: this._config.maxBatchSize,
-      persistence: this._getBatcherPersistence(),
+      persistence: eventStorage && {
+        storage: eventStorage,
+        storageKey: eventStorageKey,
+      },
       onFallback: this._storageHandlers.onFallback,
       isOnline: () => this._canDeliver(),
       requestFlush: this._platform.prepareDelivery
@@ -364,7 +371,7 @@ export class Altertable {
         : undefined,
       send: async (eventType, payloads, signal) => {
         try {
-          await this._requester.sendBatch(`/${eventType}`, payloads, signal);
+          await requester.sendBatch(`/${eventType}`, payloads, signal);
         } catch (error) {
           this._handleSendError(eventType, error, payloads);
           if (isRetryableHttpDeliveryError(error)) {
@@ -373,15 +380,23 @@ export class Altertable {
         }
       },
     });
-    this._sessionManagerState = new SessionManager({
-      storage: this._identityStorage,
-      storageKey: this._identityStorageKey,
+    const sessionManager = new SessionManager({
+      storage: identityStorage,
+      storageKey: identityStorageKey,
       logger: this._logger,
       defaultTrackingConsent: this._config.trackingConsent,
     });
-    this._sessionManager.init();
+    sessionManager.init();
 
-    this._isInitialized = true;
+    this._runtime = {
+      batcher,
+      requester,
+      sessionManager,
+      identityStorage,
+      identityStorageKey,
+      eventStorage,
+      eventStorageKey,
+    };
 
     if (this._config.debug) {
       this._logger.logHeader();
@@ -397,17 +412,17 @@ export class Altertable {
       this._unsubscribeLifecycle = this._subscribeLifecycle();
     } catch (error) {
       this._stopRuntime();
-      this._isInitialized = false;
+      this._runtime = undefined;
       throw error;
     }
 
     this._deliveryActive = true;
-    const trackingConsent = this._sessionManager.getTrackingConsent();
+    const trackingConsent = sessionManager.getTrackingConsent();
     if (trackingConsent === TrackingConsent.DENIED) {
       this._queue.clear();
-      this._batcher.clear();
+      batcher.clear();
     } else {
-      this._batcher.start();
+      batcher.start();
       if (trackingConsent === TrackingConsent.GRANTED) this._flushQueue();
     }
     if (
@@ -441,8 +456,9 @@ export class Altertable {
   configure(
     /** Configuration updates to apply */ updates: AltertableConfigUpdates
   ) {
+    const runtime = this._runtime;
     invariant(
-      this._isInitialized,
+      runtime,
       'The client must be initialized with init() before configuring.'
     );
     // JavaScript callers can supply initialization-only options.
@@ -450,13 +466,6 @@ export class Altertable {
     invariant(
       mode === undefined || mode === this._config.mode,
       'Call init() to change the tracking mode. Events and identities cannot be migrated between modes.'
-    );
-
-    invariant(
-      this._identityStorage &&
-        this._identityStorageKey &&
-        this._eventStorageKey,
-      'Storage is not available.'
     );
 
     const requestedAutoCapture =
@@ -488,31 +497,34 @@ export class Altertable {
       nextConfig.eventPersistence !== this._config.eventPersistence;
     const nextIdentityStorage = identityPersistenceChanged
       ? selectStorage(nextConfig.persistence, this._storageHandlers)
-      : this._identityStorage;
+      : runtime.identityStorage;
     const nextEventStorage = eventPersistenceChanged
       ? this._selectEventStorage(nextConfig.eventPersistence)
-      : this._eventStorage;
+      : runtime.eventStorage;
 
     // Keep the original sources for retries if either migration throws.
     if (identityPersistenceChanged) {
-      nextIdentityStorage.migrate(this._identityStorage, [
-        this._identityStorageKey,
+      nextIdentityStorage.migrate(runtime.identityStorage, [
+        runtime.identityStorageKey,
       ]);
     }
-    if (eventPersistenceChanged && this._eventStorage && nextEventStorage) {
-      nextEventStorage.migrate(this._eventStorage, [this._eventStorageKey]);
+    if (eventPersistenceChanged && runtime.eventStorage && nextEventStorage) {
+      nextEventStorage.migrate(runtime.eventStorage, [runtime.eventStorageKey]);
     }
 
-    this._identityStorage = nextIdentityStorage;
+    runtime.identityStorage = nextIdentityStorage;
     this._sessionManager.setStorage(nextIdentityStorage);
     if (eventPersistenceChanged) {
-      const previousEventStorage = this._eventStorage;
-      this._eventStorage = nextEventStorage;
-      this._requireBatcher().updateConfig({
-        persistence: this._getBatcherPersistence(),
+      const previousEventStorage = runtime.eventStorage;
+      runtime.eventStorage = nextEventStorage;
+      this._batcher.updateConfig({
+        persistence: nextEventStorage && {
+          storage: nextEventStorage,
+          storageKey: runtime.eventStorageKey,
+        },
       });
       if (previousEventStorage && !nextEventStorage) {
-        previousEventStorage.removeItem(this._eventStorageKey);
+        previousEventStorage.removeItem(runtime.eventStorageKey);
       }
     }
     if (updates.eventPersistence !== undefined) {
@@ -535,11 +547,11 @@ export class Altertable {
         updates.trackingConsent === TrackingConsent.GRANTED
       ) {
         this._flushQueue();
-        this._requireBatcher().start();
+        this._batcher.start();
       } else if (updates.trackingConsent === TrackingConsent.DENIED) {
         this._queue.clear();
-        this._requireBatcher().clear();
-        this._requireBatcher().stop();
+        this._batcher.clear();
+        this._batcher.stop();
       }
     }
 
@@ -556,7 +568,7 @@ export class Altertable {
       updates.flushIntervalMs !== undefined ||
       updates.maxBatchSize !== undefined
     ) {
-      this._requireBatcher().updateConfig({
+      this._batcher.updateConfig({
         flushEventThreshold: this._config.flushEventThreshold,
         flushIntervalMs: this._config.flushIntervalMs,
         maxBatchSize: this._config.maxBatchSize,
@@ -829,7 +841,7 @@ export class Altertable {
 
     // Clear queued commands to prevent cross-identity/session mixing
     this._queue.clear();
-    this._batcher?.clear();
+    this._runtime?.batcher.clear();
 
     if (!this._isInitialized) {
       return;
@@ -1060,7 +1072,7 @@ export class Altertable {
       this._isInitialized,
       'The client must be initialized with init() before calling flush().'
     );
-    const batcher = this._requireBatcher();
+    const batcher = this._batcher;
     if (!this._platform.prepareDelivery) {
       return batcher.flush(options);
     }
@@ -1137,7 +1149,7 @@ export class Altertable {
     this._autoCaptureOwner = undefined;
     this._lifecycleOwner = undefined;
     this._deliveryActive = false;
-    this._batcher?.retire();
+    this._runtime?.batcher.retire();
     const cleanups = [
       () => this._adapterSubscription?.dispose(),
       this._unsubscribeUrlChanges,
@@ -1193,7 +1205,7 @@ export class Altertable {
 
   private _flushAutomatically(scheduleNextSnapshot: boolean): Promise<void> {
     if (!this._canDeliver()) return Promise.resolve();
-    if (!this._platform.prepareDelivery) return this._requireBatcher().flush();
+    if (!this._platform.prepareDelivery) return this._batcher.flush();
     if (this._automaticFlushTask) {
       this._automaticFlushRequested ||= scheduleNextSnapshot;
       return this._automaticFlushTask;
@@ -1207,7 +1219,7 @@ export class Altertable {
         this._canDeliver()
       ) {
         this._automaticFlushRequested = false;
-        await this._requireBatcher().flush({
+        await this._batcher.flush({
           drain: false,
           prepare: () => this._prepareDelivery(generation),
           onSnapshot: () => {
@@ -1235,7 +1247,7 @@ export class Altertable {
   }
 
   private _flushUnload() {
-    this._requireBatcher().flushUnload((eventType, payloads) => {
+    this._batcher.flushUnload((eventType, payloads) => {
       this._requester.sendUnload(`/${eventType}`, payloads, request =>
         this._platform.sendOnExit?.(request)
       );
@@ -1246,17 +1258,6 @@ export class Altertable {
     return eventPersistence === false
       ? undefined
       : selectEventStorage(eventPersistence, this._storageHandlers);
-  }
-
-  private _getBatcherPersistence() {
-    if (!this._eventStorage) {
-      return undefined;
-    }
-    invariant(this._eventStorageKey, 'Event storage key is not available.');
-    return {
-      storage: this._eventStorage,
-      storageKey: this._eventStorageKey,
-    };
   }
 
   private _warnDeprecatedEnvironment(config: Partial<AltertableConfig>) {
@@ -1303,7 +1304,7 @@ export class Altertable {
   /** An event that cannot be serialized must not interrupt the app or other events. */
   private _bufferEvent(eventType: EventType, payload: EventPayload) {
     try {
-      this._requireBatcher().add(eventType, payload);
+      this._batcher.add(eventType, payload);
     } catch (error) {
       const sourceError = toError(error);
       this._notifyError(sourceError);
