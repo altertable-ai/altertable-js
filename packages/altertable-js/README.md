@@ -76,7 +76,7 @@ Initializes the Altertable SDK with your API key and optional configuration.
 altertable.init('YOUR_API_KEY');
 ```
 
-Calling `init` again replaces configuration and **discards** any events still in the outbound batch buffer. If you need them sent first (for example before switching API keys), `await altertable.flush()` before calling `init` again.
+Calling `init` again replaces configuration and **discards** any events still in the outbound batch buffer. If you need them sent first (for example before switching API keys), `await altertable.flush()` before calling `init` again. `flush()` rejects if a request still fails after its retries; the events stay buffered.
 
 ### Event Tracking
 

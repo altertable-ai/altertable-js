@@ -56,13 +56,19 @@ type BufferedEvent = {
   unloadDispatched: boolean;
 };
 
+/** A send that rejected. Its events are buffered again. */
+type DeliveryFailure = { error: unknown };
+
 export type BatcherApi = {
   /**
    * Add one payload to the in-memory buffer and persist the updated buffer if configured.
    * Throws without buffering a payload that cannot be serialized.
    */
   add(eventType: EventType, payload: EventPayload): void;
-  /** Send buffered payloads now when online; resolves without sending while offline. */
+  /**
+   * Send buffered payloads now when online; resolves without sending while offline.
+   * Draining rejects with the delivery error after one round with a failed send.
+   */
   flush(options?: {
     drain?: boolean;
     prepare?: () => Promise<boolean>;
@@ -93,7 +99,7 @@ const DEFAULT_MAX_BUFFERED_EVENT_COUNT = 1_000;
 const DEFAULT_MAX_PERSISTED_BYTES = 512 * 1_024;
 const DEFAULT_PERSISTED_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 
-/** Guard against pathological send() that never settles. */
+/** Settle a flush even when every round of sends brings new events. */
 const FLUSH_MAX_DRAIN_ITERATIONS = 100;
 
 function resolveBatcherPersistence(
@@ -269,7 +275,7 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
   /** Clear and retirement revoke the generation so stale failures cannot requeue. */
   let deliveryGeneration = 0;
   /** Explicit flushes wait for manual and threshold sends, but not periodic sends. */
-  const pendingDrainSends = new Set<Promise<void>>();
+  const pendingDrainSends = new Set<Promise<unknown>>();
 
   /** Only waiting events can be dropped; in-flight events stay until they settle. */
   function limitBufferedCount(): void {
@@ -312,31 +318,19 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
     }
   }
 
-  function trackDrainableSend(
-    chunkPromise: Promise<void>,
-    trigger: FlushTrigger
-  ): void {
-    if (trigger === 'interval') return;
-    pendingDrainSends.add(chunkPromise);
-    const release = () => {
-      pendingDrainSends.delete(chunkPromise);
-    };
-    void chunkPromise.then(release, release);
-  }
-
   /**
    * Move selected occurrences into flight, leaving later arrivals buffered.
-   * Settle when every chunk in the selected snapshot finishes.
+   * Settle when every chunk in the selected snapshot finishes, with the first failure.
    */
   function dispatchFlushFromBuffer(
     trigger: FlushTrigger,
     selected: readonly BufferedEvent[] = buffered
-  ): Promise<void> {
-    if (retired || !config.isOnline()) return Promise.resolve();
+  ): Promise<DeliveryFailure | undefined> {
+    if (retired || !config.isOnline()) return Promise.resolve(undefined);
 
     const selectedEvents = new Set(selected);
     const snapshot = buffered.filter(event => selectedEvents.has(event));
-    if (snapshot.length === 0) return Promise.resolve();
+    if (snapshot.length === 0) return Promise.resolve(undefined);
 
     const dispatchGeneration = deliveryGeneration;
     const signal = deliveryController.signal;
@@ -345,9 +339,13 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
 
     const sendPromises = chunkByEndpoint(snapshot, config.maxBatchSize).map(
       ({ eventType, events }) => {
-        const settle = () => {
+        const settle = (failure?: DeliveryFailure) => {
           const settled = new Set(events);
           inFlight = inFlight.filter(event => !settled.has(event));
+          const requeue = failure && dispatchGeneration === deliveryGeneration;
+          if (requeue) buffered = [...events, ...buffered];
+          persistBuffers();
+          return requeue ? failure : undefined;
         };
         const chunkPromise = config
           .send(
@@ -355,19 +353,23 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
             events.map(event => event.payload),
             signal
           )
-          .then(settle, () => {
-            settle();
-            if (dispatchGeneration === deliveryGeneration) {
-              buffered = [...events, ...buffered];
-            }
-          })
-          .then(() => persistBuffers());
-        trackDrainableSend(chunkPromise, trigger);
+          .then(
+            () => settle(),
+            (error: unknown) => settle({ error })
+          );
+        if (trigger !== 'interval') {
+          pendingDrainSends.add(chunkPromise);
+          void chunkPromise.finally(() =>
+            pendingDrainSends.delete(chunkPromise)
+          );
+        }
         return chunkPromise;
       }
     );
     persistBuffers();
-    return Promise.all(sendPromises).then((): void => undefined);
+    return Promise.all(sendPromises).then(failures =>
+      failures.find(failure => failure !== undefined)
+    );
   }
 
   function startInterval() {
@@ -389,23 +391,20 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
     }
   }
 
-  function flushSnapshot(
-    trigger: FlushTrigger,
+  /** Resolves with false when nothing could be sent. */
+  async function flushSnapshot(
     prepare?: () => Promise<boolean>,
     onSnapshot?: () => void
-  ): Promise<boolean> {
-    if (retired || !config.isOnline()) return Promise.resolve(false);
+  ): Promise<DeliveryFailure | undefined | false> {
+    if (retired || !config.isOnline()) return false;
     const generation = deliveryGeneration;
     // Keep these events buffered and persisted while preparing. Later arrivals
     // belong to another snapshot, even if they arrive in a promise continuation.
     const selected = [...buffered];
     onSnapshot?.();
-    const dispatch = () =>
-      dispatchFlushFromBuffer(trigger, selected).then(() => true);
-    if (!prepare) return dispatch();
-    return prepare().then(ready =>
-      ready && generation === deliveryGeneration ? dispatch() : false
-    );
+    if (prepare && !(await prepare())) return false;
+    if (generation !== deliveryGeneration) return false;
+    return dispatchFlushFromBuffer('manual', selected);
   }
 
   async function flushUntilDrained(
@@ -420,8 +419,11 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
       iteration < FLUSH_MAX_DRAIN_ITERATIONS;
       iteration += 1
     ) {
+      // A failure here is an earlier send's: its events are part of the next snapshot.
       await Promise.all(pendingDrainSends);
-      if (!(await flushSnapshot('manual', prepare))) return;
+      const failure = await flushSnapshot(prepare);
+      if (failure === false) return;
+      if (failure) throw failure.error;
       if (retired || !config.isOnline()) {
         return;
       }
@@ -431,7 +433,7 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
     }
     invariant(
       false,
-      `Batcher flush exceeded ${FLUSH_MAX_DRAIN_ITERATIONS} drain iterations; ensure send() always settles.`
+      `Batcher flush exceeded ${FLUSH_MAX_DRAIN_ITERATIONS} drain iterations because new events kept arriving.`
     );
   }
 
@@ -448,9 +450,7 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
     flush({ drain = true, prepare, onSnapshot } = {}): Promise<void> {
       return drain
         ? flushUntilDrained(prepare)
-        : flushSnapshot('manual', prepare, onSnapshot).then(
-            (): void => undefined
-          );
+        : flushSnapshot(prepare, onSnapshot).then((): void => undefined);
     },
 
     clear(): void {

@@ -1209,18 +1209,42 @@ describe('createBatcher', () => {
     );
   });
 
-  it('throws when flush cannot drain a permanently failing sender', async () => {
+  it('rejects with the delivery error after one failed round and keeps the events', async () => {
+    const error = new Error('fail');
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue(undefined);
+    const batcher = createBatcher({
+      flushEventThreshold: 20,
+      flushIntervalMs: 60_000,
+      maxBatchSize: 1,
+      send,
+    });
+    batcher.add('track', createTrackPayload('first'));
+    batcher.add('track', createTrackPayload('second'));
+
+    await expect(batcher.flush()).rejects.toBe(error);
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await batcher.flush();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenLastCalledWith(
+      'track',
+      [expect.objectContaining({ timestamp: 'first' })],
+      expect.anything()
+    );
+  });
+
+  it('stops draining when every round brings new events', async () => {
     const batcher = createBatcher({
       flushEventThreshold: 20,
       flushIntervalMs: 60_000,
       maxBatchSize: 50,
-      send: vi.fn().mockRejectedValue(new Error('fail')),
+      send: async () => batcher.add('track', createTrackPayload('again')),
     });
+    batcher.add('track', createTrackPayload('first'));
 
-    batcher.add('track', createTrackPayload('never-drains'));
-
-    await expect(batcher.flush()).rejects.toThrow(
-      'Batcher flush exceeded 100 drain iterations'
-    );
+    await expect(batcher.flush()).rejects.toThrow('new events kept arriving');
   });
 });

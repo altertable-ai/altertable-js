@@ -1057,6 +1057,8 @@ export class Altertable {
    * this resolves without sending and keeps buffered events for a later online retry.
    * By default, drain buffered events and wait for outstanding non-timer sends.
    * Requests started by the periodic timer are not part of that wait.
+   * Rejects with the delivery error if a request still fails after its retries. Its
+   * events stay buffered for the next automatic attempt.
    *
    * Pass `drain: false` to send one snapshot, leaving requeued failures and new
    * events for a later trigger. Platforms with asynchronous preparation share
@@ -1199,7 +1201,7 @@ export class Altertable {
 
   private _requestAutomaticFlush(scheduleNextSnapshot = false) {
     void this._flushAutomatically(scheduleNextSnapshot).catch(() => {
-      // The shared automatic task reports preparation errors once.
+      // Sends and the shared automatic task already report their own errors.
     });
   }
 
