@@ -11,20 +11,13 @@ import type {
   SegmentTrackEvent,
 } from './types';
 
-/**
- * Skip 5xx errors
- */
-const DEFAULT_SKIP_5XX_ERRORS = false;
+type Endpoint = 'track' | 'identify' | 'alias';
 
-/**
- * Default sampling rate (100% of events will be sent to Altertable)
- */
-const DEFAULT_SAMPING_RATE = 1;
+type Payload = Record<string, any>;
 
-/**
- * Default Altertable API endpoint
- */
 const DEFAULT_ENDPOINT = 'https://api.altertable.ai';
+const DEFAULT_SAMPLING_RATE = 1;
+const DEFAULT_SKIP_5XX_ERRORS = false;
 
 /**
  * Context mapping from Segment to Altertable format
@@ -115,16 +108,16 @@ function parseContext(
  * Send event to Altertable API
  */
 async function sendToAltertable(
-  eventType: string,
-  payload: Record<string, any> | Record<string, any>[],
+  endpoint: Endpoint,
+  payload: Payload | Payload[],
   settings: FunctionSettings
-): Promise<Response | undefined> {
-  const samplingRate = settings.samplingRate ?? DEFAULT_SAMPING_RATE;
+): Promise<void> {
+  const samplingRate = settings.samplingRate ?? DEFAULT_SAMPLING_RATE;
   if (Math.random() > samplingRate) {
-    return undefined;
+    return;
   }
 
-  const url = new URL(`${settings.endpoint || DEFAULT_ENDPOINT}/${eventType}`);
+  const url = new URL(`${settings.endpoint || DEFAULT_ENDPOINT}/${endpoint}`);
   url.searchParams.set('apiKey', settings.apiKey);
 
   let response: Response;
@@ -143,7 +136,7 @@ async function sendToAltertable(
 
   const skip5XXErrors = settings.skip5xxErrors ?? DEFAULT_SKIP_5XX_ERRORS;
   if (response.status >= 500 && skip5XXErrors) {
-    return undefined;
+    return;
   }
 
   if (response.status < 200 || response.status >= 300) {
@@ -151,14 +144,12 @@ async function sendToAltertable(
       `Failed with ${response.status}: ${await response.text()}`
     );
   }
-
-  return response;
 }
 
-function buildTrackPayload(event: SegmentTrackEvent): Record<string, any> {
+function buildTrackPayload(event: SegmentTrackEvent): Payload {
   const contextProps = parseContext(event.context, event.channel);
 
-  const payload: Record<string, any> = {
+  const payload: Payload = {
     event: event.event,
     properties: {
       ...contextProps,
@@ -177,9 +168,7 @@ function buildTrackPayload(event: SegmentTrackEvent): Record<string, any> {
   return payload;
 }
 
-function buildIdentifyPayload(
-  event: SegmentIdentifyEvent
-): Record<string, any> {
+function buildIdentifyPayload(event: SegmentIdentifyEvent): Payload {
   const contextProps = parseContext(event.context, event.channel);
 
   const distinctId = event.userId || event.anonymousId;
@@ -188,7 +177,7 @@ function buildIdentifyPayload(
       ? event.anonymousId
       : undefined;
 
-  const payload: Record<string, any> = {
+  const payload: Payload = {
     traits: {
       ...event.traits,
     },
@@ -204,137 +193,95 @@ function buildIdentifyPayload(
   return payload;
 }
 
-function buildAliasPayload(event: SegmentAliasEvent): Record<string, any> {
-  const payload = {
+function buildAliasPayload(event: SegmentAliasEvent): Payload {
+  return {
     new_user_id: event.userId,
     timestamp: event.timestamp,
     distinct_id: event.previousId,
     device_id: event.context?.device?.id,
   };
-
-  return payload;
 }
 
-/**
- * Handle track event
- */
+/** Map one Segment event to the endpoint and payload that record it. */
+function toRequest(event: SegmentAnyEvent): {
+  endpoint: Endpoint;
+  payload: Payload;
+} {
+  switch (event.type) {
+    case 'track':
+      return { endpoint: 'track', payload: buildTrackPayload(event) };
+    case 'page':
+      return {
+        endpoint: 'track',
+        payload: buildTrackPayload({
+          ...event,
+          type: 'track',
+          event: '$pageview',
+        }),
+      };
+    case 'screen':
+      return {
+        endpoint: 'track',
+        payload: buildTrackPayload({
+          ...event,
+          type: 'track',
+          event: '$screen',
+        }),
+      };
+    case 'identify':
+      return { endpoint: 'identify', payload: buildIdentifyPayload(event) };
+    case 'alias':
+      return { endpoint: 'alias', payload: buildAliasPayload(event) };
+    default:
+      throw new EventNotSupported(`event type ${event.type} is not supported`);
+  }
+}
+
+async function sendEvent(
+  event: SegmentAnyEvent,
+  settings: FunctionSettings
+): Promise<void> {
+  const { endpoint, payload } = toRequest(event);
+  await sendToAltertable(endpoint, payload, settings);
+}
+
+// Segment calls these handlers by name, one per event type.
+
 export async function onTrack(
   event: SegmentTrackEvent,
   settings: FunctionSettings
 ): Promise<void> {
-  await sendToAltertable('track', buildTrackPayload(event), settings);
+  await sendEvent(event, settings);
 }
 
-function batchTrack(
-  events: SegmentTrackEvent[],
-  settings: FunctionSettings
-): Promise<Response | undefined> {
-  return sendToAltertable(
-    'track',
-    events.map(event => buildTrackPayload(event)),
-    settings
-  );
-}
-
-/**
- * Handle identify event
- */
 export async function onIdentify(
   event: SegmentIdentifyEvent,
   settings: FunctionSettings
 ): Promise<void> {
-  await sendToAltertable('identify', buildIdentifyPayload(event), settings);
+  await sendEvent(event, settings);
 }
 
-/**
- * Handle identify event batch
- */
-function batchIdentify(
-  events: SegmentIdentifyEvent[],
-  settings: FunctionSettings
-): Promise<Response | undefined> {
-  return sendToAltertable(
-    'identify',
-    events.map(event => buildIdentifyPayload(event)),
-    settings
-  );
-}
-
-/**
- * Handle alias event
- */
 export async function onAlias(
   event: SegmentAliasEvent,
   settings: FunctionSettings
 ): Promise<void> {
-  await sendToAltertable('alias', buildAliasPayload(event), settings);
+  await sendEvent(event, settings);
 }
 
-/**
- * Handle alias event batch
- */
-function batchAlias(
-  events: SegmentAliasEvent[],
-  settings: FunctionSettings
-): Promise<Response | undefined> {
-  return sendToAltertable(
-    'alias',
-    events.map(event => buildAliasPayload(event)),
-    settings
-  );
-}
-
-/**
- * Convert page event to track event
- * @returns SegmentTrackEvent
- */
-function convertPageEventToTrackEvent(
-  event: SegmentPageEvent
-): SegmentTrackEvent {
-  return {
-    ...event,
-    type: 'track',
-    event: '$pageview',
-  };
-}
-
-/**
- * Handle page event - converts to $pageview track event
- */
 export async function onPage(
   event: SegmentPageEvent,
   settings: FunctionSettings
 ): Promise<void> {
-  await onTrack(convertPageEventToTrackEvent(event), settings);
+  await sendEvent(event, settings);
 }
 
-/**
- * Convert screen event to track event
- * @returns SegmentTrackEvent
- */
-function convertScreenEventToTrackEvent(
-  event: SegmentScreenEvent
-): SegmentTrackEvent {
-  return {
-    ...event,
-    type: 'track',
-    event: '$screen',
-  };
-}
-
-/**
- * Handle screen event - converts to $screen track event
- */
 export async function onScreen(
   event: SegmentScreenEvent,
   settings: FunctionSettings
 ): Promise<void> {
-  await onTrack(convertScreenEventToTrackEvent(event), settings);
+  await sendEvent(event, settings);
 }
 
-/**
- * Handle group event - NOT SUPPORTED
- */
 export async function onGroup(
   _event: SegmentGroupEvent,
   _settings: FunctionSettings
@@ -342,9 +289,6 @@ export async function onGroup(
   throw new EventNotSupported('group is not supported');
 }
 
-/**
- * Handle delete event - NOT SUPPORTED
- */
 export async function onDelete(
   _event: SegmentDeleteEvent,
   _settings: FunctionSettings
@@ -352,62 +296,22 @@ export async function onDelete(
   throw new EventNotSupported('delete is not supported');
 }
 
-/**
- * Handle batch event
- */
+/** Send a batch as one request per endpoint. */
 export async function onBatch(
   events: SegmentAnyEvent[],
   settings: FunctionSettings
 ): Promise<void> {
-  const eventsByType: Record<
-    'track' | 'identify' | 'alias',
-    SegmentAnyEvent[]
-  > = {
-    track: [],
-    identify: [],
-    alias: [],
-  };
+  const payloadsByEndpoint = new Map<Endpoint, Payload[]>();
   for (const event of events) {
-    let type: 'track' | 'identify' | 'alias';
-    let payload: SegmentAnyEvent;
-    switch (event.type) {
-      case 'page':
-        type = 'track';
-        payload = convertPageEventToTrackEvent(event);
-        break;
-      case 'screen':
-        type = 'track';
-        payload = convertScreenEventToTrackEvent(event);
-        break;
-      case 'identify':
-      case 'alias':
-      case 'track':
-        type = event.type;
-        payload = event;
-        break;
-      default:
-        throw new EventNotSupported(
-          `event type ${event.type} is not supported`
-        );
-    }
-    eventsByType[type].push(payload);
+    const { endpoint, payload } = toRequest(event);
+    const payloads = payloadsByEndpoint.get(endpoint) ?? [];
+    payloads.push(payload);
+    payloadsByEndpoint.set(endpoint, payloads);
   }
 
-  const promises = Object.entries(eventsByType).map(([type, payloads]) => {
-    if (payloads.length === 0) {
-      return Promise.resolve(undefined);
-    }
-    switch (type) {
-      case 'track':
-        return batchTrack(payloads as SegmentTrackEvent[], settings);
-      case 'identify':
-        return batchIdentify(payloads as SegmentIdentifyEvent[], settings);
-      case 'alias':
-        return batchAlias(payloads as SegmentAliasEvent[], settings);
-      default:
-        throw new EventNotSupported(`event type ${type} is not supported`);
-    }
-  });
-
-  await Promise.all(promises);
+  await Promise.all(
+    Array.from(payloadsByEndpoint, ([endpoint, payloads]) =>
+      sendToAltertable(endpoint, payloads, settings)
+    )
+  );
 }
