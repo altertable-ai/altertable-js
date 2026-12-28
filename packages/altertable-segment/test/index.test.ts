@@ -328,6 +328,41 @@ describe('Altertable Segment Destination', () => {
       );
     });
 
+    describe('response status ranges', () => {
+      const event: SegmentTrackEvent = {
+        type: 'track',
+        event: 'Test Event',
+        messageId: 'msg-123',
+        timestamp: '2025-01-15T10:00:00.000Z',
+        userId: 'user-123',
+      };
+
+      it.each([200, 202, 204])('accepts a %i response', async status => {
+        mockFetch.mockResolvedValue({ status, text: async () => '' });
+
+        await expect(onTrack(event, defaultSettings)).resolves.toBeUndefined();
+      });
+
+      it.each([500, 503, 504])(
+        'skips a %i response when skip5xxErrors is enabled',
+        async status => {
+          mockFetch.mockResolvedValue({ status, text: async () => '' });
+
+          await expect(
+            onTrack(event, { ...defaultSettings, skip5xxErrors: true })
+          ).resolves.toBeUndefined();
+        }
+      );
+
+      it('retries a 429 response when skip5xxErrors is enabled', async () => {
+        mockFetch.mockResolvedValue({ status: 429, text: async () => '' });
+
+        await expect(
+          onTrack(event, { ...defaultSettings, skip5xxErrors: true })
+        ).rejects.toThrow(RetryError);
+      });
+    });
+
     it('should throw RetryError on 4xx rate limit errors', async () => {
       const event: SegmentTrackEvent = {
         type: 'track',

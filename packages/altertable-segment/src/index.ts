@@ -142,11 +142,11 @@ async function sendToAltertable(
   }
 
   const skip5XXErrors = settings.skip5xxErrors ?? DEFAULT_SKIP_5XX_ERRORS;
-  if (response.status / 100 === 5 && skip5XXErrors) {
+  if (response.status >= 500 && skip5XXErrors) {
     return undefined;
   }
 
-  if (response.status / 100 !== 2) {
+  if (response.status < 200 || response.status >= 300) {
     throw new RetryError(
       `Failed with ${response.status}: ${await response.text()}`
     );
