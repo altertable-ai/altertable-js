@@ -7,6 +7,9 @@
 3. Fetch the analytics spec that typechecking and integration tests read: `git submodule update --init`
 4. Run tests: `bun run test`. They use the sources, so they need no build
 
+In a cloud session, setup is automatic. See [cloud environments](scripts/cloud/README.md)
+to configure one, run the integration tests, or allow a site that the network refuses.
+
 ## Making Changes
 
 1. Create a branch from `main`

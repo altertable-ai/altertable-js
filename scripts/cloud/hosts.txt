@@ -1,0 +1,5 @@
+ghcr.io
+github.com
+nodejs.org
+pkg-containers.githubusercontent.com
+registry.npmjs.org
