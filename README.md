@@ -38,11 +38,8 @@ For detailed installation and usage instructions, see the package-specific docum
 ### Setup
 
 ```bash
-# Fetch the analytics spec, which typechecking and integration tests read
-git submodule update --init
-
-# Install dependencies
-bun install
+# Install dependencies, fetch the analytics spec, and build the packages
+bun run setup
 
 # Run tests
 bun run test
@@ -52,14 +49,17 @@ bun run test
 
 | Script             | Description                                                                                 |
 | ------------------ | ------------------------------------------------------------------------------------------- |
+| `setup`            | Prepare a fresh clone or worktree, or repair a stale one                                    |
+| `doctor`           | Report what `setup` would repair, without changing anything                                 |
 | `dev`              | Build, then watch all packages and examples                                                 |
 | `dev:packages`     | Watch packages only                                                                         |
 | `dev:examples`     | Watch examples only                                                                         |
-| `test`             | Run unit tests across all packages                                                          |
+| `test`             | Run unit tests across all packages and scripts                                              |
 | `test:watch`       | Run unit tests in watch mode                                                                |
 | `test:integration` | Build the core and React Native SDKs, then test them against a mock API. Start `mock` first |
 | `mock`             | Run the mock API with Docker                                                                |
 | `build`            | Build all packages and examples                                                             |
+| `build:packages`   | Build packages only                                                                         |
 | `typecheck`        | Check types. Run `build` first                                                              |
 | `lint`, `lint:fix` | Report or fix lint issues                                                                   |
 | `format`           | Format the code                                                                             |

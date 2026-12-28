@@ -46,9 +46,9 @@ if [ "$(node --version 2>/dev/null)" != "v$node" ]; then
 fi
 hash -r
 
+# `setup` below repairs what is missing. These two also update what an older checkout left behind.
 # Without the specs, only the typecheck and the spec fixture tests fail.
 git submodule update --init ||
   echo "Could not fetch the specs submodule: allow github.com, then run this script again." >&2
 bun install --frozen-lockfile
-bun run build
-echo "Ready: Bun $(bun --version), Node $(node --version), packages built. Check with: bun run check"
+bun run setup

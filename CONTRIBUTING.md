@@ -3,9 +3,14 @@
 ## Development Setup
 
 1. Fork and clone the repository
-2. Use Bun 1.5.0 and Node 24.18.0 (see `.bun-version` and `.node-version`). Install dependencies: `bun install`
-3. Fetch the analytics spec that typechecking and integration tests read: `git submodule update --init`
+2. Use Bun 1.5.0 and Node 24.18.0 (see `.bun-version` and `.node-version`)
+3. Prepare the checkout: `bun run setup`. It installs dependencies, fetches the analytics spec, and builds missing or stale packages
 4. Run tests: `bun run test`. They use the sources, so they need no build
+
+Run `setup` again in each new worktree, or when a command reports missing or
+stale packages. `bun run doctor` checks the checkout without changing it; add
+`--json` for structured output. `setup` is `doctor --fix`: it only applies fixes
+inside the checkout, and prints the others, such as starting Docker.
 
 In a cloud session, setup is automatic. See [cloud environments](scripts/cloud/README.md)
 to configure one, run the integration tests, or allow a site that the network refuses.

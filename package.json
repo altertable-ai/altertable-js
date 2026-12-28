@@ -11,7 +11,10 @@
     "examples/*"
   ],
   "scripts": {
+    "setup": "bun run scripts/doctor.ts --fix",
+    "doctor": "bun run scripts/doctor.ts",
     "build": "bun run --filter '*' build",
+    "build:packages": "bun run --filter './packages/*' build",
     "build:core-native": "bun run --filter @altertable/altertable-js --filter @altertable/altertable-react-native build",
     "dev": "bun run build && bun run --parallel --filter '*' dev",
     "dev:packages": "bun run --parallel --filter './packages/*' dev",
@@ -20,7 +23,8 @@
     "typecheck": "bun check --no-script && bun run --filter '*' typecheck",
     "lint": "bun lint --type-aware --deny-warnings .",
     "lint:fix": "bun lint --no-script --type-aware --fix .",
-    "test": "bun run --filter './packages/*' test",
+    "test": "bun run --filter './packages/*' test && bun run test:scripts",
+    "test:scripts": "vitest run --config vitest.base.ts --dir scripts/doctor",
     "test:watch": "bun run --parallel --filter './packages/*' test:watch",
     "coverage": "bun run --parallel --filter './packages/*' coverage",
     "bundlesize": "bun run scripts/package/check-size.ts",
