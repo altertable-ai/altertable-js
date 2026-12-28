@@ -73,7 +73,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the workflow, single-file tests, an
 Releases are automated with [release-please](https://github.com/googleapis/release-please):
 
 1. Merge conventional commits into `main` (`fix:` for patch, `feat:` for minor, `feat!:` for major)
-2. release-please opens/updates a release PR with version and changelog updates
+2. release-please opens/updates a release PR, titled `chore: release main`, with version and changelog updates
 3. Merge the release PR
 4. The `release-please.yml` workflow publishes the SDK packages to npm through trusted publishing
 
