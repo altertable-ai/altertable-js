@@ -407,6 +407,8 @@ Altertable can persist unsent event payloads so they survive reloads and send wh
 
 If you do not want event payloads written to durable browser storage, set `eventPersistence: false`. Events will still batch in memory for the current page session, but they will not survive a reload.
 
+The buffer keeps the newest 1,000 events, or 512 KB when persisted, and logs a warning for each older event it drops. An event whose properties cannot be serialized to JSON is dropped and passed to `onError`.
+
 ```javascript
 altertable.init('YOUR_API_KEY', {
   eventPersistence: false,

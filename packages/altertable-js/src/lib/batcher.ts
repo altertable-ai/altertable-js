@@ -24,8 +24,9 @@ export type BatcherConfig = {
     maxEventCount?: number;
     maxBytes?: number;
     ttlMs?: number;
-    onFallback?: (message: string) => void;
   };
+  /** Report buffered events that were dropped or could not be persisted. */
+  onFallback?: (message: string) => void;
   isOnline?: () => boolean;
 };
 
@@ -37,8 +38,8 @@ type BatcherConfigurableKeys =
   | 'isOnline';
 
 type ResolvedBatcherPersistence = Required<
-  Omit<NonNullable<BatcherConfig['persistence']>, 'onFallback'>
-> & { onFallback?: (message: string) => void };
+  NonNullable<BatcherConfig['persistence']>
+>;
 
 /** Configuration after defaults are applied. */
 type ResolvedBatcherConfig = Omit<BatcherConfig, 'persistence' | 'isOnline'> & {
@@ -50,11 +51,16 @@ type ResolvedBatcherConfig = Omit<BatcherConfig, 'persistence' | 'isOnline'> & {
 type BufferedEvent = {
   eventType: EventType;
   payload: EventPayload;
+  /** The payload as captured, so persisting the buffer never serializes it again. */
+  json: string;
   unloadDispatched: boolean;
 };
 
 export type BatcherApi = {
-  /** Add one payload to the in-memory buffer and persist the updated buffer if configured. */
+  /**
+   * Add one payload to the in-memory buffer and persist the updated buffer if configured.
+   * Throws without buffering a payload that cannot be serialized.
+   */
   add(eventType: EventType, payload: EventPayload): void;
   /** Send buffered payloads now when online; resolves without sending while offline. */
   flush(options?: {
@@ -83,7 +89,7 @@ export type BatcherApi = {
 
 const EVENT_TYPES: EventType[] = ['track', 'identify', 'alias'];
 const PERSISTED_BATCHER_VERSION = 1;
-const DEFAULT_MAX_PERSISTED_EVENT_COUNT = 1_000;
+const DEFAULT_MAX_BUFFERED_EVENT_COUNT = 1_000;
 const DEFAULT_MAX_PERSISTED_BYTES = 512 * 1_024;
 const DEFAULT_PERSISTED_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 
@@ -102,11 +108,10 @@ function resolveBatcherPersistence(
     storageKey: persistence.storageKey,
     maxEventCount: Math.max(
       1,
-      persistence.maxEventCount ?? DEFAULT_MAX_PERSISTED_EVENT_COUNT
+      persistence.maxEventCount ?? DEFAULT_MAX_BUFFERED_EVENT_COUNT
     ),
     maxBytes: Math.max(1, persistence.maxBytes ?? DEFAULT_MAX_PERSISTED_BYTES),
     ttlMs: Math.max(1, persistence.ttlMs ?? DEFAULT_PERSISTED_TTL_MS),
-    onFallback: persistence.onFallback,
   };
 }
 
@@ -118,6 +123,7 @@ function resolveBatcherConfig(config: BatcherConfig): ResolvedBatcherConfig {
     flushIntervalMs: Math.max(1, config.flushIntervalMs),
     maxBatchSize: Math.max(1, config.maxBatchSize),
     persistence: resolveBatcherPersistence(config.persistence),
+    onFallback: config.onFallback,
     isOnline: config.isOnline ?? (() => true),
   };
 }
@@ -130,12 +136,18 @@ function createBufferedEvent(
   eventType: EventType,
   payload: EventPayload
 ): BufferedEvent {
-  return { eventType, payload, unloadDispatched: false };
+  return {
+    eventType,
+    payload,
+    json: JSON.stringify(payload),
+    unloadDispatched: false,
+  };
 }
 
-function readPersistedEvents(
-  persistence: ResolvedBatcherPersistence | undefined
-): BufferedEvent[] {
+function readPersistedEvents({
+  persistence,
+  onFallback,
+}: ResolvedBatcherConfig): BufferedEvent[] {
   const storedValue = persistence?.storage.getItem(persistence.storageKey);
   if (!persistence || !storedValue) {
     return [];
@@ -191,31 +203,32 @@ function readPersistedEvents(
     return events;
   } catch {
     persistence.storage.removeItem(persistence.storageKey);
-    persistence.onFallback?.(
-      'Persisted event buffer was unreadable and has been cleared.'
-    );
+    onFallback?.('Persisted event buffer was unreadable and has been cleared.');
     return [];
   }
 }
 
 /** Keep this format stable: other SDK versions read the same storage key. */
 function serializeEvents(events: BufferedEvent[], ttlMs: number): string {
-  const buffers: Record<EventType, EventPayload[]> = {
+  const buffers: Record<EventType, string[]> = {
     track: [],
     identify: [],
     alias: [],
   };
-  const order = events.map(({ eventType, payload }) => ({
+  const order = events.map(({ eventType, json }) => ({
     eventType,
-    index: buffers[eventType].push(payload) - 1,
+    index: buffers[eventType].push(json) - 1,
   }));
-
-  return JSON.stringify({
+  const header = JSON.stringify({
     version: PERSISTED_BATCHER_VERSION,
     expiresAt: Date.now() + ttlMs,
     order,
-    buffers,
   });
+  const lists = EVENT_TYPES.map(
+    eventType => `"${eventType}":[${buffers[eventType].join(',')}]`
+  );
+
+  return `${header.slice(0, -1)},"buffers":{${lists.join(',')}}}`;
 }
 
 /** Split events into requests: one endpoint each, at most `maxBatchSize` payloads. */
@@ -247,7 +260,7 @@ function chunkByEndpoint(
 export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
   let config = resolveBatcherConfig(initialConfig);
   /** Events waiting for delivery, oldest first. */
-  let buffered = readPersistedEvents(config.persistence);
+  let buffered = readPersistedEvents(config);
   /** Events in unsettled requests. They stay persisted until delivery succeeds. */
   let inFlight: BufferedEvent[] = [];
   let intervalId: ReturnType<typeof setInterval> | undefined;
@@ -258,28 +271,33 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
   /** Explicit flushes wait for manual and threshold sends, but not periodic sends. */
   const pendingDrainSends = new Set<Promise<void>>();
 
-  function persistBuffers(): void {
-    if (retired || !config.persistence) {
-      return;
-    }
-    const { storage, storageKey, maxEventCount, maxBytes, ttlMs, onFallback } =
-      config.persistence;
-
-    // Only waiting events can be dropped; in-flight events stay durable.
-    while (
-      buffered.length > 0 &&
-      buffered.length + inFlight.length > maxEventCount
-    ) {
+  /** Only waiting events can be dropped; in-flight events stay until they settle. */
+  function limitBufferedCount(): void {
+    const maxEventCount =
+      config.persistence?.maxEventCount ??
+      Math.max(DEFAULT_MAX_BUFFERED_EVENT_COUNT, config.flushEventThreshold);
+    const excess = Math.min(
+      buffered.length,
+      buffered.length + inFlight.length - maxEventCount
+    );
+    for (let dropped = 0; dropped < excess; dropped += 1) {
       buffered.shift();
-      onFallback?.(
-        `Persisted event buffer is full (${maxEventCount} events). Dropping the oldest buffered event.`
+      config.onFallback?.(
+        `Event buffer is full (${maxEventCount} events). Dropping the oldest buffered event.`
       );
     }
+  }
+
+  function persistBuffers(): void {
+    if (retired) return;
+    limitBufferedCount();
+    if (!config.persistence) return;
+    const { storage, storageKey, maxBytes, ttlMs } = config.persistence;
 
     let serialized = serializeEvents([...inFlight, ...buffered], ttlMs);
     while (buffered.length > 0 && serialized.length > maxBytes) {
       buffered.shift();
-      onFallback?.(
+      config.onFallback?.(
         `Persisted event buffer exceeds ${maxBytes} bytes. Dropping the oldest buffered event.`
       );
       serialized = serializeEvents([...inFlight, ...buffered], ttlMs);
@@ -288,7 +306,7 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
     if (buffered.length + inFlight.length === 0) {
       storage.removeItem(storageKey);
     } else if (storage.setItem(storageKey, serialized) === false) {
-      onFallback?.(
+      config.onFallback?.(
         'Unable to persist event buffer. Offline delivery will continue in memory only.'
       );
     }

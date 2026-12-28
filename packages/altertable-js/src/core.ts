@@ -357,6 +357,7 @@ export class Altertable {
       flushIntervalMs: this._config.flushIntervalMs,
       maxBatchSize: this._config.maxBatchSize,
       persistence: this._getBatcherPersistence(),
+      onFallback: this._storageHandlers.onFallback,
       isOnline: () => this._canDeliver(),
       requestFlush: this._platform.prepareDelivery
         ? trigger => this._requestAutomaticFlush(trigger === 'threshold')
@@ -1098,7 +1099,7 @@ export class Altertable {
   private _executeQueueItem(item: QueueItem) {
     if (item.type === 'event') {
       // Send pre-built payload directly (preserves original session context)
-      this._requireBatcher().add(item.eventType, item.payload);
+      this._bufferEvent(item.eventType, item.payload);
       return;
     }
     // Execute command (pre-init path)
@@ -1255,7 +1256,6 @@ export class Altertable {
     return {
       storage: this._eventStorage,
       storageKey: this._eventStorageKey,
-      onFallback: this._storageHandlers.onFallback,
     };
   }
 
@@ -1284,7 +1284,7 @@ export class Altertable {
 
     switch (trackingConsent) {
       case TrackingConsent.GRANTED:
-        this._requireBatcher().add(eventType, payload);
+        this._bufferEvent(eventType, payload);
         break;
       case TrackingConsent.PENDING:
       case TrackingConsent.DISMISSED:
@@ -1297,6 +1297,21 @@ export class Altertable {
       case TrackingConsent.DENIED:
         // Do nothing (don't collect or send data)
         break;
+    }
+  }
+
+  /** An event that cannot be serialized must not interrupt the app or other events. */
+  private _bufferEvent(eventType: EventType, payload: EventPayload) {
+    try {
+      this._requireBatcher().add(eventType, payload);
+    } catch (error) {
+      const sourceError = toError(error);
+      this._notifyError(sourceError);
+      this._logger.error('Failed to queue event', {
+        error: sourceError,
+        eventType,
+        payload,
+      });
     }
   }
 

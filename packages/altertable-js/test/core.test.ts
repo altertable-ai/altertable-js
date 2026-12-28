@@ -699,6 +699,34 @@ describe('Altertable', () => {
     });
 
     describe('track() method', () => {
+      it('reports an event that cannot be serialized and keeps tracking', async () => {
+        const onError = vi.fn();
+        const circular: Record<string, unknown> = {};
+        circular.self = circular;
+        altertable.track('Queued Circular', circular);
+        altertable.track('Queued');
+        altertable.init(apiKey, {
+          baseUrl: 'http://localhost',
+          autoCapture: false,
+          trackingConsent: 'pending',
+          onError,
+        });
+        altertable.track('Pending');
+        altertable.configure({ trackingConsent: 'granted' });
+        altertable.track('Circular', circular);
+        altertable.track('Valid');
+        await altertable.flush();
+
+        expect(onError).toHaveBeenCalledTimes(2);
+        const sentEvents = vi
+          .mocked(fetch)
+          .mock.calls.flatMap(([, options]) =>
+            JSON.parse(options!.body as string)
+          )
+          .map(({ event }: { event: string }) => event);
+        expect(sentEvents).toEqual(['Queued', 'Pending', 'Valid']);
+      });
+
       it('sends track event with custom properties', () => {
         setupAltertable();
 
