@@ -65,12 +65,6 @@ export type ViewOptions = BaseViewOptions & {
   visibility?: ViewVisibilityOptions;
 };
 
-type TrackedView = {
-  id?: string;
-  name: string;
-  properties?: ViewProperties;
-};
-
 /**
  * Tracks a screen view when the component mounts.
  *
@@ -78,32 +72,49 @@ type TrackedView = {
  * view events in development.
  */
 export function useScreenView(name: string, options: ScreenViewOptions = {}) {
-  const altertable = useAltertableContext();
-  const latestViewRef = useRef<TrackedView>({
-    id: options.id,
-    name,
-    properties: options.properties,
-  });
-  const trackedKeysRef = useRef(new Set<string>());
+  const { disabled = false } = options;
+  const trackView = useTrackViewOnce('screen', name, options);
 
-  const { disabled = false, id, properties } = options;
-  const viewKey = getViewKey(EVENT_SCREEN, name, id);
+  useEffect(() => {
+    if (!disabled) {
+      trackView();
+    }
+  }, [disabled, trackView]);
+}
+
+/**
+ * Returns a callback that sends the view event once per `name` and `id`, with
+ * the properties of the latest render.
+ */
+function useTrackViewOnce(
+  type: ViewType,
+  name: string,
+  { id, properties }: BaseViewOptions
+) {
+  const altertable = useAltertableContext();
+  const latestViewRef = useRef({ id, name, properties });
+  const trackedKeysRef = useRef(new Set<string>());
+  const viewKey = [name, id ?? ''].join(':');
 
   useEffect(() => {
     latestViewRef.current = { id, name, properties };
   }, [id, name, properties]);
 
-  useEffect(() => {
-    if (disabled || trackedKeysRef.current.has(viewKey)) {
+  return useCallback(() => {
+    if (trackedKeysRef.current.has(viewKey)) {
       return;
     }
 
     trackedKeysRef.current.add(viewKey);
+    const view = latestViewRef.current;
     altertable.track(
-      EVENT_SCREEN,
-      buildViewProperties(latestViewRef.current, 'screen')
+      type === 'screen' ? EVENT_SCREEN : EVENT_VIEW,
+      mergeEventProperties(
+        view.properties,
+        getViewProperties({ name: view.name, id: view.id, type })
+      )
     );
-  }, [altertable, disabled, viewKey]);
+  }, [altertable, type, viewKey]);
 }
 
 export type UseViewResult<TElement extends Element> = {
@@ -120,40 +131,10 @@ export function useView<TElement extends Element = HTMLElement>(
   name: string,
   options: ViewOptions = {}
 ): UseViewResult<TElement> {
-  const altertable = useAltertableContext();
-  const latestViewRef = useRef<TrackedView>({
-    id: options.id,
-    name,
-    properties: options.properties,
-  });
-  const trackedKeysRef = useRef(new Set<string>());
   const [node, setNode] = useState<TElement | null>(null);
-
-  const { disabled = false, id, properties, visibility } = options;
+  const { disabled = false, visibility } = options;
   const { root = null, rootMargin, threshold = 0 } = visibility ?? {};
-  const viewKey = getViewKey(EVENT_VIEW, name, id);
-
-  useEffect(() => {
-    latestViewRef.current = { id, name, properties };
-  }, [id, name, properties]);
-
-  const trackView = useCallback(() => {
-    if (trackedKeysRef.current.has(viewKey)) {
-      return true;
-    }
-
-    trackedKeysRef.current.add(viewKey);
-    altertable.track(
-      EVENT_VIEW,
-      buildViewProperties(latestViewRef.current, 'view')
-    );
-
-    return true;
-  }, [altertable, viewKey]);
-
-  const viewRef = useCallback((nextNode: TElement | null) => {
-    setNode(nextNode);
-  }, []);
+  const trackView = useTrackViewOnce('view', name, options);
 
   useEffect(() => {
     if (!node || disabled) {
@@ -169,11 +150,9 @@ export function useView<TElement extends Element = HTMLElement>(
 
     const observer = new IntersectionObserver(
       entries => {
-        for (const entry of entries) {
-          if (entry.isIntersecting && trackView()) {
-            observer.disconnect();
-            break;
-          }
+        if (entries.some(entry => entry.isIntersecting)) {
+          trackView();
+          observer.disconnect();
         }
       },
       { root, rootMargin, threshold }
@@ -186,16 +165,5 @@ export function useView<TElement extends Element = HTMLElement>(
     };
   }, [disabled, node, root, rootMargin, threshold, trackView]);
 
-  return useMemo(() => ({ viewRef }), [viewRef]);
-}
-
-function getViewKey(event: string, name: string, id?: string) {
-  return [event, name, id ?? ''].join(':');
-}
-
-function buildViewProperties(view: TrackedView, type: ViewType) {
-  return mergeEventProperties(
-    view.properties,
-    getViewProperties({ name: view.name, id: view.id, type })
-  );
+  return useMemo(() => ({ viewRef: setNode }), []);
 }
