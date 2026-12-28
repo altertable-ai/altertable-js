@@ -49,8 +49,8 @@ bun run test
 
 | Script             | Description                                                                                 |
 | ------------------ | ------------------------------------------------------------------------------------------- |
-| `setup`            | Prepare a fresh clone or worktree, or repair a stale one                                    |
-| `doctor`           | Report what `setup` would repair, without changing anything                                 |
+| `setup`            | Prepare or update the checkout: spec, dependencies, and package builds                      |
+| `doctor`           | Report whether the checkout is ready, without changing it                                   |
 | `dev`              | Build, then watch all packages and examples                                                 |
 | `dev:packages`     | Watch packages only                                                                         |
 | `dev:examples`     | Watch examples only                                                                         |
@@ -59,7 +59,6 @@ bun run test
 | `test:integration` | Build the core and React Native SDKs, then test them against a mock API. Start `mock` first |
 | `mock`             | Run the mock API with Docker                                                                |
 | `build`            | Build all packages and examples                                                             |
-| `build:packages`   | Build packages only                                                                         |
 | `typecheck`        | Check types. Run `build` first                                                              |
 | `lint`, `lint:fix` | Report or fix lint issues                                                                   |
 | `format`           | Format the code                                                                             |
