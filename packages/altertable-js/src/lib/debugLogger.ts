@@ -16,11 +16,49 @@ import type {
   TrackPayload,
 } from '../types';
 
+/** Text and the CSS that styles it in the console. */
+type StyledText = [text: string, style: string];
+
+type LogOptions = { trackingConsent: TrackingConsentType };
+
 /**
  * Extends the shared logger with the debug output that the core package prints
  * for each event when `debug` is enabled.
  */
 export function createDebugLogger(prefix: string) {
+  function logGroup({
+    badge,
+    title,
+    details,
+    ids,
+    table,
+  }: {
+    badge: keyof typeof BADGE_COLORS;
+    title: string;
+    details: StyledText[];
+    ids: Array<[label: string, value: string | null | undefined]>;
+    table?: Record<string, unknown>;
+  }) {
+    const detailLabels = details.map(([text]) => ` %c${text}`).join('');
+    console.groupCollapsed(
+      `[${prefix}] %c${badge}%c ${title}${detailLabels}`,
+      `background: ${BADGE_COLORS[badge]}; color: #ffffff; padding: 2px 8px; border-radius: 6px; font-weight: 400;`,
+      'font-weight: 600;',
+      ...details.map(([, style]) => style)
+    );
+    for (const [label, value] of ids) {
+      console.log(
+        `%c${label} %c${value ?? 'Not set'}`,
+        'color: #64748b; font-size: 11px;',
+        'background: #f8fafc; color: #1e293b; padding: 2px 8px; border: 1px solid #e2e8f0; border-radius: 6px; font-family: "SF Mono", "Monaco", monospace; font-size: 11px;'
+      );
+    }
+    if (table) {
+      console.table(table);
+    }
+    console.groupEnd();
+  }
+
   return {
     ...createLogger(prefix),
     logHeader: () => {
@@ -32,146 +70,65 @@ export function createDebugLogger(prefix: string) {
     },
     logEvent: (
       payload: TrackPayload | AudienceTrackPayload | AdapterTrackPayload,
-      { trackingConsent }: { trackingConsent: TrackingConsentType }
+      { trackingConsent }: LogOptions
     ) => {
-      const [eventBadgeLabel, eventBadgeStyle] = createEventBadgeElement(
-        payload.event === EVENT_PAGEVIEW ? 'Page' : 'Track'
-      );
-      const [eventTitleLabel, eventTitleStyle] = createEventTitleElement(
-        payload.event === EVENT_PAGEVIEW
+      const isPage = payload.event === EVENT_PAGEVIEW;
+      logGroup({
+        badge: isPage ? 'Page' : 'Track',
+        title: isPage
           ? // oxlint-disable-next-line typescript/no-base-to-string -- Debug output intentionally stringifies arbitrary event properties.
             String(payload.properties[PROPERTY_URL])
-          : payload.event
-      );
-      const [timestampLabel, timestampStyle] = createTimestampElement(
-        payload.timestamp
-      );
-      const [consentBadgeLabel, consentBadgeStyle] =
-        getConsentBadgeElement(trackingConsent);
-
-      console.groupCollapsed(
-        `[${prefix}] %c${eventBadgeLabel}%c ${eventTitleLabel} %c${timestampLabel} %c${consentBadgeLabel}`,
-        eventBadgeStyle,
-        eventTitleStyle,
-        timestampStyle,
-        consentBadgeStyle
-      );
-
-      const [userLabel, userLabelStyle] = createEventLabelElement('User ID');
-      const [userValueLabel, userValueStyle] = createValueElement(
-        payload.distinct_id ?? 'Not set'
-      );
-      const [anonymousLabel, anonymousLabelStyle] =
-        createEventLabelElement('Anonymous ID');
-      const [anonymousValueLabel, anonymousValueStyle] = createValueElement(
-        payload.anonymous_id ?? 'Not set'
-      );
-      const [sessionLabel, sessionLabelStyle] =
-        createEventLabelElement('Session ID');
-      const [sessionValueLabel, sessionValueStyle] = createValueElement(
-        payload.session_id ?? 'Not set'
-      );
-
-      console.log(
-        `%c${userLabel} %c${userValueLabel}`,
-        userLabelStyle,
-        userValueStyle
-      );
-      console.log(
-        `%c${anonymousLabel} %c${anonymousValueLabel}`,
-        anonymousLabelStyle,
-        anonymousValueStyle
-      );
-      console.log(
-        `%c${sessionLabel} %c${sessionValueLabel}`,
-        sessionLabelStyle,
-        sessionValueStyle
-      );
-      console.table(payload.properties);
-      console.groupEnd();
+          : payload.event,
+        details: [
+          [
+            formatEventTime(payload.timestamp),
+            'color: #64748b; font-weight: 400;',
+          ],
+          getConsentBadge(trackingConsent),
+        ],
+        ids: [
+          ['User ID', payload.distinct_id],
+          ['Anonymous ID', payload.anonymous_id],
+          ['Session ID', payload.session_id],
+        ],
+        table: payload.properties,
+      });
     },
     logIdentify: (
       payload: IdentifyPayload,
-      { trackingConsent }: { trackingConsent: TrackingConsentType }
+      { trackingConsent }: LogOptions
     ) => {
-      const [eventBadgeLabel, eventBadgeStyle] =
-        createEventBadgeElement('Identify');
-      const [consentBadgeLabel, consentBadgeStyle] =
-        getConsentBadgeElement(trackingConsent);
-
-      console.groupCollapsed(
-        `[${prefix}] %c${eventBadgeLabel}%c ${payload.distinct_id} %c${consentBadgeLabel}`,
-        eventBadgeStyle,
-        'font-weight: 600;',
-        consentBadgeStyle
-      );
-
-      const [distinctIdLabel, distinctIdLabelStyle] =
-        createEventLabelElement('Distinct ID');
-      const [distinctIdValueLabel, distinctIdValueStyle] = createValueElement(
-        payload.distinct_id ?? 'Not set'
-      );
-      const [anonymousLabel, anonymousLabelStyle] =
-        createEventLabelElement('Anonymous ID');
-      const [anonymousalueLabel, anonymousValueStyle] = createValueElement(
-        payload.anonymous_id ?? 'Not set'
-      );
-
-      console.log(
-        `%c${distinctIdLabel} %c${distinctIdValueLabel}`,
-        distinctIdLabelStyle,
-        distinctIdValueStyle
-      );
-      console.log(
-        `%c${anonymousLabel} %c${anonymousalueLabel}`,
-        anonymousLabelStyle,
-        anonymousValueStyle
-      );
-      console.table(payload.traits);
-      console.groupEnd();
+      logGroup({
+        badge: 'Identify',
+        title: payload.distinct_id,
+        details: [getConsentBadge(trackingConsent)],
+        ids: [
+          ['Distinct ID', payload.distinct_id],
+          ['Anonymous ID', payload.anonymous_id],
+        ],
+        table: payload.traits,
+      });
     },
-    logAlias: (
-      payload: AliasPayload,
-      { trackingConsent }: { trackingConsent: TrackingConsentType }
-    ) => {
-      const [eventBadgeLabel, eventBadgeStyle] =
-        createEventBadgeElement('Alias');
-      const [consentBadgeLabel, consentBadgeStyle] =
-        getConsentBadgeElement(trackingConsent);
-
-      console.groupCollapsed(
-        `[${prefix}] %c${eventBadgeLabel}%c ${payload.distinct_id} %c${consentBadgeLabel}`,
-        eventBadgeStyle,
-        'font-weight: 600;',
-        consentBadgeStyle
-      );
-
-      const [distinctIdLabel, distinctIdLabelStyle] =
-        createEventLabelElement('Distinct ID');
-      const [distinctIdValueLabel, distinctIdValueStyle] = createValueElement(
-        payload.distinct_id ?? 'Not set'
-      );
-
-      const [newUserIdLabel, newUserIdLabelStyle] =
-        createEventLabelElement('New User ID');
-      const [newUserIdValueLabel, newUserIdValueStyle] = createValueElement(
-        payload.new_user_id ?? 'Not set'
-      );
-
-      console.log(
-        `%c${distinctIdLabel} %c${distinctIdValueLabel}`,
-        distinctIdLabelStyle,
-        distinctIdValueStyle
-      );
-      console.log(
-        `%c${newUserIdLabel} %c${newUserIdValueLabel}`,
-        newUserIdLabelStyle,
-        newUserIdValueStyle
-      );
-      console.groupEnd();
+    logAlias: (payload: AliasPayload, { trackingConsent }: LogOptions) => {
+      logGroup({
+        badge: 'Alias',
+        title: payload.distinct_id,
+        details: [getConsentBadge(trackingConsent)],
+        ids: [
+          ['Distinct ID', payload.distinct_id],
+          ['New User ID', payload.new_user_id],
+        ],
+      });
     },
   };
 }
+
+const BADGE_COLORS = {
+  Page: '#64748b',
+  Track: '#10b981',
+  Identify: '#a855f7',
+  Alias: '#1e293b',
+};
 
 function formatEventTime(timestamp: string) {
   return new Date(timestamp).toLocaleTimeString('en-US', {
@@ -182,49 +139,7 @@ function formatEventTime(timestamp: string) {
   });
 }
 
-function getEventBadgeColor(event: string) {
-  switch (event) {
-    case 'Page':
-      return '#64748b';
-    case 'Identify':
-      return '#a855f7';
-    case 'Track':
-      return '#10b981';
-    default:
-      return '#1e293b';
-  }
-}
-
-function createEventBadgeElement(event: string): [string, string] {
-  return [
-    event,
-    `background: ${getEventBadgeColor(event)}; color: #ffffff; padding: 2px 8px; border-radius: 6px; font-weight: 400;`,
-  ];
-}
-
-function createEventTitleElement(event: string): [string, string] {
-  const label = event === '$pageview' ? 'Page Viewed' : event;
-  return [label, 'font-weight: 600;'];
-}
-
-function createTimestampElement(value: string): [string, string] {
-  return [formatEventTime(value), 'color: #64748b; font-weight: 400;'];
-}
-
-function createEventLabelElement(value: string): [string, string] {
-  return [value, 'color: #64748b; font-size: 11px;'];
-}
-
-function createValueElement(value: string): [string, string] {
-  return [
-    value,
-    'background: #f8fafc; color: #1e293b; padding: 2px 8px; border: 1px solid #e2e8f0; border-radius: 6px; font-family: "SF Mono", "Monaco", monospace; font-size: 11px;',
-  ];
-}
-
-function getConsentBadgeElement(
-  trackingConsent: TrackingConsentType
-): [string, string] {
+function getConsentBadge(trackingConsent: TrackingConsentType): StyledText {
   switch (trackingConsent) {
     case TrackingConsent.GRANTED:
       return ['', ''];

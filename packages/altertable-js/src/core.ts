@@ -37,6 +37,7 @@ import { Requester } from './lib/requester';
 import { captureRuntimeContext, RuntimeContext } from './lib/runtimeContext';
 import { SessionManager } from './lib/sessionManager';
 import {
+  moveLegacyItem,
   selectEventStorage,
   selectStorage,
   type StorageApi,
@@ -56,6 +57,7 @@ import {
   EventProperties,
   EventType,
   IdentifyPayload,
+  SessionId,
   TrackPayload,
   TrackingMode,
   TransformEvent,
@@ -147,27 +149,8 @@ export type AltertableConfigUpdates = Omit<AltertableConfig, 'mode'> & {
   mode?: never;
 };
 
-type ResolvedAltertableConfigKeys =
-  | 'mode'
-  | 'baseUrl'
-  | 'autoCapture'
-  | 'debug'
-  | 'persistence'
-  | 'trackingConsent'
-  | 'flushEventThreshold'
-  | 'flushIntervalMs'
-  | 'maxBatchSize';
-
-/** Configuration after defaults are applied (including explicit `undefined` overrides). */
-type ResolvedAltertableConfig = Omit<
-  AltertableConfig,
-  ResolvedAltertableConfigKeys
-> &
-  Required<Pick<AltertableConfig, ResolvedAltertableConfigKeys>> & {
-    eventPersistence: Persistence | false;
-  };
-
-const DEFAULT_CONFIG: ResolvedAltertableConfig = {
+/** Every option with a fixed default. Adding one here also makes it required below. */
+const DEFAULT_CONFIG = {
   mode: 'product',
   autoCapture: true,
   baseUrl: 'https://api.altertable.ai',
@@ -176,55 +159,52 @@ const DEFAULT_CONFIG: ResolvedAltertableConfig = {
   flushIntervalMs: DEFAULT_FLUSH_INTERVAL_MS,
   maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
   persistence: 'localStorage+cookie',
-  eventPersistence: 'localStorage+cookie',
-  release: undefined,
   trackingConsent: TrackingConsent.GRANTED,
-};
+} satisfies AltertableConfig;
 
-function resolveAltertableConfig(
-  partial: AltertableConfig
-): ResolvedAltertableConfig {
-  const { environment: _environment, ...options } = partial;
-  const merged: AltertableConfig = { ...DEFAULT_CONFIG, ...options };
-  const mode = merged.mode ?? DEFAULT_CONFIG.mode;
+type DefaultedConfig = Required<
+  Pick<AltertableConfig, keyof typeof DEFAULT_CONFIG>
+>;
+
+/** Configuration after defaults are applied (including explicit `undefined` overrides). */
+type ResolvedAltertableConfig = Omit<
+  AltertableConfig,
+  keyof DefaultedConfig | 'environment'
+> &
+  DefaultedConfig & { eventPersistence: Persistence | false };
+
+function resolveAltertableConfig({
+  environment: _environment,
+  ...options
+}: AltertableConfig): ResolvedAltertableConfig {
+  const defaulted = Object.fromEntries(
+    Object.entries(DEFAULT_CONFIG).map(([key, defaultValue]) => [
+      key,
+      options[key as keyof DefaultedConfig] ?? defaultValue,
+    ])
+  ) as DefaultedConfig;
+  const config = {
+    ...options,
+    ...defaulted,
+    eventPersistence:
+      options.eventPersistence === undefined
+        ? defaulted.persistence
+        : options.eventPersistence,
+  };
+  const hasAdapter = hasConfiguredAdapter(config.adapters);
+
   invariant(
-    mode === 'product' || mode === 'audience',
+    config.mode === 'product' || config.mode === 'audience',
     'Invalid tracking mode. Use "product" or "audience".'
   );
-  invariant(
-    mode !== 'audience' || !hasConfiguredAdapter(merged.adapters),
-    'Audience measurement cannot be combined with analytics adapters.'
-  );
-  const persistence =
-    mode === 'audience'
-      ? 'memory'
-      : (merged.persistence ?? DEFAULT_CONFIG.persistence);
-  return {
-    ...merged,
-    mode,
-    baseUrl: merged.baseUrl ?? DEFAULT_CONFIG.baseUrl,
-    autoCapture: hasConfiguredAdapter(partial.adapters)
-      ? false
-      : (partial.autoCapture ?? true),
-    debug: merged.debug ?? DEFAULT_CONFIG.debug,
-    persistence,
-    eventPersistence:
-      mode === 'audience'
-        ? false
-        : partial.eventPersistence === undefined
-          ? persistence
-          : partial.eventPersistence,
-    trackingConsent: merged.trackingConsent ?? DEFAULT_CONFIG.trackingConsent,
-    flushEventThreshold: Math.max(
-      1,
-      merged.flushEventThreshold ?? DEFAULT_FLUSH_EVENT_THRESHOLD
-    ),
-    flushIntervalMs: Math.max(
-      1,
-      merged.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS
-    ),
-    maxBatchSize: Math.max(1, merged.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE),
-  };
+  if (config.mode === 'audience') {
+    invariant(
+      !hasAdapter,
+      'Audience measurement cannot be combined with analytics adapters.'
+    );
+    return { ...config, persistence: 'memory', eventPersistence: false };
+  }
+  return hasAdapter ? { ...config, autoCapture: false } : config;
 }
 
 export class Altertable {
@@ -241,7 +221,7 @@ export class Altertable {
   private _lifecycleOwner: object | undefined;
   private _unsubscribeUrlChanges: (() => void) | undefined;
   private _unsubscribeLifecycle: (() => void) | undefined;
-  private _config: ResolvedAltertableConfig = { ...DEFAULT_CONFIG };
+  private _config = resolveAltertableConfig({});
   private _queue: Queue<QueueItem>;
   private _isInitialized = false;
   private _lastUrl: string | null;
@@ -271,6 +251,10 @@ export class Altertable {
   }
 
   private readonly _platform: Platform;
+  private readonly _storageHandlers = {
+    onFallback: (message: string) => this._logger.warn(message),
+    onError: (error: Error) => this._notifyError(error),
+  };
 
   constructor(platform: Platform = browserPlatform) {
     this._platform = platform;
@@ -336,21 +320,21 @@ export class Altertable {
     const context = this._platform.getContext();
     this._referrer = context.referrer ?? null;
     this._lastUrl = context.url ?? null;
-    this._identityStorage = selectStorage(this._config.persistence, {
-      onFallback: message => this._logger.warn(message),
-      onError: error => this._notifyError(error),
-    });
+    this._identityStorage = selectStorage(
+      this._config.persistence,
+      this._storageHandlers
+    );
     this._eventStorage = this._selectEventStorage(
       this._config.eventPersistence
     );
     const legacyKeys = getLegacyStorageKeys(apiKey, config.environment);
-    this._identityStorageKey = this._migrateLegacyStorage(
+    this._identityStorageKey = moveLegacyItem(
       this._identityStorage,
       legacyKeys.session,
       storageKeys.session
     );
     if (this._eventStorage) {
-      this._eventStorageKey = this._migrateLegacyStorage(
+      this._eventStorageKey = moveLegacyItem(
         this._eventStorage,
         legacyKeys.events,
         storageKeys.events
@@ -502,10 +486,7 @@ export class Altertable {
     const eventPersistenceChanged =
       nextConfig.eventPersistence !== this._config.eventPersistence;
     const nextIdentityStorage = identityPersistenceChanged
-      ? selectStorage(nextConfig.persistence, {
-          onFallback: message => this._logger.warn(message),
-          onError: error => this._notifyError(error),
-        })
+      ? selectStorage(nextConfig.persistence, this._storageHandlers)
       : this._identityStorage;
     const nextEventStorage = eventPersistenceChanged
       ? this._selectEventStorage(nextConfig.eventPersistence)
@@ -670,18 +651,10 @@ export class Altertable {
     /** The user's unique identifier */ userId: DistinctId,
     /** User properties */ traits: UserTraits = {}
   ) {
-    if (
-      this._isInitialized &&
-      (this._rejectAltertableCall() || this._rejectIdentityCall())
-    ) {
+    if (this._isInitialized && this._rejectIdentityCall()) {
       return;
     }
-
-    try {
-      validateUserId(userId);
-    } catch (error) {
-      throw new Error(`[Altertable] ${toError(error).message}`);
-    }
+    validateUserId(userId);
 
     if (!this._isInitialized) {
       this._queue.enqueue({
@@ -692,23 +665,6 @@ export class Altertable {
       return;
     }
 
-    this._identify(userId, { ...traits });
-  }
-
-  private _rejectAltertableCall(): boolean {
-    if (!hasConfiguredAdapter(this._config.adapters)) {
-      return false;
-    }
-    this._logger.warnDev(
-      'Altertable track(), page(), identify(), alias(), updateTraits(), and reset() calls were ignored because an analytics adapter is configured.'
-    );
-    return true;
-  }
-
-  private _identify(userId: DistinctId, traits: UserTraits = {}) {
-    if (this._rejectAltertableCall() || this._rejectIdentityCall()) {
-      return;
-    }
     if (
       this._sessionManager.isIdentified() &&
       userId !== this._sessionManager.getDistinctId()
@@ -725,18 +681,44 @@ export class Altertable {
     }
 
     const context = this._getContext();
-    const payload: IdentifyPayload = {
+    this._sendIdentify({
       device_id: context.device_id,
       distinct_id: context.distinct_id,
-      traits,
+      traits: { ...traits },
       anonymous_id: context.anonymous_id,
-    };
+    });
+  }
+
+  private _sendIdentify(payload: IdentifyPayload & { session_id?: SessionId }) {
     this._processEvent('identify', payload);
 
     if (this._config.debug) {
       const trackingConsent = this._sessionManager.getTrackingConsent();
       this._logger.logIdentify(payload, { trackingConsent });
     }
+  }
+
+  private _rejectIdentityCall(): boolean {
+    if (this._rejectAltertableCall()) {
+      return true;
+    }
+    if (this._config.mode !== 'audience') {
+      return false;
+    }
+    this._logger.warnDev(
+      'Altertable identify(), alias(), and updateTraits() calls were ignored because audience measurement is configured.'
+    );
+    return true;
+  }
+
+  private _rejectAltertableCall(): boolean {
+    if (!hasConfiguredAdapter(this._config.adapters)) {
+      return false;
+    }
+    this._logger.warnDev(
+      'Altertable track(), page(), identify(), alias(), updateTraits(), and reset() calls were ignored because an analytics adapter is configured.'
+    );
+    return true;
   }
 
   /**
@@ -748,18 +730,10 @@ export class Altertable {
    * ```
    */
   alias(/** The new user ID */ newUserId: DistinctId) {
-    if (
-      this._isInitialized &&
-      (this._rejectAltertableCall() || this._rejectIdentityCall())
-    ) {
+    if (this._isInitialized && this._rejectIdentityCall()) {
       return;
     }
-
-    try {
-      validateUserId(newUserId);
-    } catch (error) {
-      throw new Error(`[Altertable] ${toError(error).message}`);
-    }
+    validateUserId(newUserId);
 
     if (!this._isInitialized) {
       this._queue.enqueue({
@@ -770,13 +744,6 @@ export class Altertable {
       return;
     }
 
-    this._alias(newUserId);
-  }
-
-  private _alias(newUserId: DistinctId) {
-    if (this._rejectAltertableCall() || this._rejectIdentityCall()) {
-      return;
-    }
     const context = this._getContext();
 
     const payload: AliasPayload = {
@@ -814,11 +781,7 @@ export class Altertable {
       return;
     }
 
-    this._updateTraits({ ...traits });
-  }
-
-  private _updateTraits(traits: UserTraits) {
-    if (this._rejectAltertableCall() || this._rejectIdentityCall()) {
+    if (this._rejectIdentityCall()) {
       return;
     }
     const context = this._getContext();
@@ -830,19 +793,13 @@ export class Altertable {
       return;
     }
 
-    const payload = {
+    this._sendIdentify({
       device_id: context.device_id,
       distinct_id: context.distinct_id,
-      traits,
+      traits: { ...traits },
       anonymous_id: context.anonymous_id,
       session_id: context.session_id,
-    };
-    this._processEvent('identify', payload);
-
-    if (this._config.debug) {
-      const trackingConsent = this._sessionManager.getTrackingConsent();
-      this._logger.logIdentify(payload, { trackingConsent });
-    }
+    });
   }
 
   /**
@@ -1022,16 +979,6 @@ export class Altertable {
     );
   }
 
-  private _rejectIdentityCall(): boolean {
-    if (this._config.mode !== 'audience') {
-      return false;
-    }
-    this._logger.warnDev(
-      'Altertable identify(), alias(), and updateTraits() calls were ignored because audience measurement is configured.'
-    );
-    return true;
-  }
-
   private _processAdapterTrack(
     payload: AdapterTrackPayload,
     source: SourceMetadata
@@ -1112,15 +1059,15 @@ export class Altertable {
       this._isInitialized,
       'The client must be initialized with init() before calling flush().'
     );
-    invariant(this._batcher, 'Batcher is not available.');
+    const batcher = this._requireBatcher();
     if (!this._platform.prepareDelivery) {
-      return this._batcher.flush(options);
+      return batcher.flush(options);
     }
     if (options?.drain === false) {
       return this._flushAutomatically(true);
     }
     const generation = this._generation;
-    return this._batcher.flush({
+    return batcher.flush({
       ...options,
       prepare: () => this._prepareDelivery(generation),
     });
@@ -1162,7 +1109,7 @@ export class Altertable {
     try {
       switch (cmd.method) {
         case 'identify':
-          this._identify(...cmd.args);
+          this.identify(...cmd.args);
           break;
         case 'track':
           this._track(cmd.args[0], cmd.args[1] ?? {}, cmd.runtimeContext);
@@ -1171,10 +1118,10 @@ export class Altertable {
           this._page(...cmd.args, cmd.runtimeContext);
           break;
         case 'alias':
-          this._alias(...cmd.args);
+          this.alias(...cmd.args);
           break;
         case 'updateTraits':
-          this._updateTraits(...cmd.args);
+          this.updateTraits(...cmd.args);
           break;
       }
     } catch (error) {
@@ -1226,17 +1173,12 @@ export class Altertable {
     return (
       this._deliveryActive &&
       (this._platform.isOnline?.() ?? true) &&
-      (!this._isInitialized ||
-        this.getTrackingConsent() === TrackingConsent.GRANTED)
+      this.getTrackingConsent() === TrackingConsent.GRANTED
     );
   }
 
   private async _prepareDelivery(generation: number): Promise<boolean> {
-    invariant(
-      typeof this._platform.prepareDelivery === 'function',
-      'Delivery preparation is not available.'
-    );
-    const ready = await this._platform.prepareDelivery();
+    const ready = await this._platform.prepareDelivery?.();
     return (
       ready !== false && generation === this._generation && this._canDeliver()
     );
@@ -1293,23 +1235,16 @@ export class Altertable {
 
   private _flushUnload() {
     this._requireBatcher().flushUnload((eventType, payloads) => {
-      const sendOnExit = this._platform.sendOnExit?.bind(this._platform);
-      if (sendOnExit) {
-        this._requester.sendUnload(`/${eventType}`, payloads, request =>
-          sendOnExit(request)
-        );
-      }
+      this._requester.sendUnload(`/${eventType}`, payloads, request =>
+        this._platform.sendOnExit?.(request)
+      );
     });
   }
 
   private _selectEventStorage(eventPersistence: Persistence | false) {
-    if (eventPersistence === false) {
-      return undefined;
-    }
-    return selectEventStorage(eventPersistence, {
-      onFallback: message => this._logger.warn(message),
-      onError: error => this._notifyError(error),
-    });
+    return eventPersistence === false
+      ? undefined
+      : selectEventStorage(eventPersistence, this._storageHandlers);
   }
 
   private _getBatcherPersistence() {
@@ -1320,7 +1255,7 @@ export class Altertable {
     return {
       storage: this._eventStorage,
       storageKey: this._eventStorageKey,
-      onFallback: (message: string) => this._logger.warn(message),
+      onFallback: this._storageHandlers.onFallback,
     };
   }
 
@@ -1330,21 +1265,6 @@ export class Altertable {
         'The environment is determined by your API key. Remove the `environment` option.'
       );
     }
-  }
-
-  private _migrateLegacyStorage(storage: StorageApi, from: string, to: string) {
-    // Existing API-key data wins. Never combine identities or event queues.
-    const existing = storage.getItem(to);
-    const value = storage.getItem(from);
-    if (value === null) return to;
-    if (existing === null && !storage.setItem(to, value)) return from;
-    storage.removeItem(from);
-    if (storage.getItem(from) !== null) {
-      throw new Error(
-        'Failed to remove legacy analytics storage. Retry initialization after storage recovers.'
-      );
-    }
-    return to;
   }
 
   private _getContext(): AltertableContext {

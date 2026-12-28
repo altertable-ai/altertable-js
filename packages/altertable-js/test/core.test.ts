@@ -2895,11 +2895,9 @@ describe('Altertable', () => {
         uninitializedAltertable['_logger'],
         'warnDev'
       );
-      vi.spyOn(uninitializedAltertable as any, '_identify').mockImplementation(
-        () => {
-          throw new Error('identify failed');
-        }
-      );
+      vi.spyOn(uninitializedAltertable, 'identify').mockImplementation(() => {
+        throw new Error('identify failed');
+      });
 
       uninitializedAltertable.init(apiKey, {
         baseUrl: 'http://localhost',
