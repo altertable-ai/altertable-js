@@ -34,6 +34,22 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
+      # release-please has no version for the title of a grouped release PR. Its own title still
+      # works if this step fails: it reads the versions from the PR body.
+      - name: Put the version in the release PR title
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: release-please--branches--main
+        run: |
+          number="$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}" --jq '.[0].number // empty')"
+          if [[ -z "${number}" ]]; then
+            echo "No release PR is open."
+            exit 0
+          fi
+
+          version="$(gh api -H "Accept: application/vnd.github.raw+json" "repos/${GITHUB_REPOSITORY}/contents/.release-please-manifest.json?ref=${BRANCH}" | jq --exit-status --raw-output '."packages/altertable-js"')"
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/pulls/${number}" --field title="chore: release v${version}" --silent
+
   publish:
     needs: release
     if: ${{ always() && (github.event_name == 'workflow_dispatch' || needs.release.outputs.releases_created == 'true') }}
