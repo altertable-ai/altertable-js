@@ -38,7 +38,17 @@ function migrateKeys(
   }
 }
 
-class MemoryStore implements StorageApi {
+/** Stores differ only in how they read, write, and remove one key. */
+abstract class BaseStore implements StorageApi {
+  abstract getItem(key: string): string | null;
+  abstract setItem(key: string, value: string): boolean;
+  abstract removeItem(key: string): void;
+  migrate(fromStorage: StorageApi, keys: string[]) {
+    migrateKeys(this, fromStorage, keys);
+  }
+}
+
+class MemoryStore extends BaseStore {
   private store: Record<string, string> = {};
   getItem(key: string): string | null {
     return this.store[key] ?? null;
@@ -50,12 +60,9 @@ class MemoryStore implements StorageApi {
   removeItem(key: string) {
     delete this.store[key];
   }
-  migrate(fromStorage: StorageApi, keys: string[]) {
-    migrateKeys(this, fromStorage, keys);
-  }
 }
 
-class CookieStore implements StorageApi {
+class CookieStore extends BaseStore {
   getItem(key: string): string | null {
     return safelyRunOnBrowser<string | null>(
       ({ window }) => {
@@ -81,13 +88,12 @@ class CookieStore implements StorageApi {
       window.document.cookie = `${key}=; Max-Age=0; path=/;`;
     });
   }
-  migrate(fromStorage: StorageApi, keys: string[]) {
-    migrateKeys(this, fromStorage, keys);
-  }
 }
 
-class WebStorageStore implements StorageApi {
-  constructor(private storage: 'localStorage' | 'sessionStorage') {}
+class WebStorageStore extends BaseStore {
+  constructor(private storage: 'localStorage' | 'sessionStorage') {
+    super();
+  }
   getItem(key: string): string | null {
     return safelyRunOnBrowser<string | null>(
       ({ window }) => {
@@ -122,12 +128,9 @@ class WebStorageStore implements StorageApi {
       }
     });
   }
-  migrate(fromStorage: StorageApi, keys: string[]) {
-    migrateKeys(this, fromStorage, keys);
-  }
 }
 
-class LocalPlusCookieStore implements StorageApi {
+class LocalPlusCookieStore extends BaseStore {
   private localStore = new WebStorageStore('localStorage');
   private cookieStore = new CookieStore();
   getItem(key: string): string | null {
@@ -141,9 +144,6 @@ class LocalPlusCookieStore implements StorageApi {
   removeItem(key: string) {
     this.localStore.removeItem(key);
     this.cookieStore.removeItem(key);
-  }
-  migrate(fromStorage: StorageApi, keys: string[]) {
-    migrateKeys(this, fromStorage, keys);
   }
 }
 
@@ -172,12 +172,14 @@ function testStorageSupport(
   );
 }
 
+type StorageHandlers = {
+  onFallback: (message: string) => void;
+  onError?: (error: Error) => void;
+};
+
 export function selectStorage(
   type: Persistence | 'unknown',
-  params: {
-    onFallback: (message: string) => void;
-    onError?: (error: Error) => void;
-  }
+  params: StorageHandlers
 ): StorageApi {
   const { onFallback } = params;
 
@@ -275,10 +277,7 @@ export function selectStorage(
 
 export function selectEventStorage(
   type: Persistence | 'unknown',
-  params: {
-    onFallback: (message: string) => void;
-    onError?: (error: Error) => void;
-  }
+  params: StorageHandlers
 ): StorageApi {
   const { onFallback } = params;
 
@@ -314,9 +313,25 @@ export function selectEventStorage(
     }
 
     default: {
-      throw new Error(
-        `Unknown storage type: "${type}". Valid types are: localStorage, sessionStorage, cookie, memory, localStorage+cookie.`
-      );
+      return selectStorage(type, params);
     }
   }
+}
+
+/**
+ * Moves a value from the key an older SDK used, and returns the key to use.
+ * Existing data at the new key wins: never combine identities or event queues.
+ */
+export function moveLegacyItem(storage: StorageApi, from: string, to: string) {
+  const existing = storage.getItem(to);
+  const value = storage.getItem(from);
+  if (value === null) return to;
+  if (existing === null && !storage.setItem(to, value)) return from;
+  storage.removeItem(from);
+  if (storage.getItem(from) !== null) {
+    throw new Error(
+      'Failed to remove legacy analytics storage. Retry initialization after storage recovers.'
+    );
+  }
+  return to;
 }
