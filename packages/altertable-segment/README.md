@@ -27,6 +27,8 @@ The following events throw `EventNotSupported` errors:
 - **Group**: Group events are not supported
 - **Delete**: Delete events are not supported
 
+In a batch, the supported events are sent before the error is thrown.
+
 ## Error Handling
 
 The destination implements automatic retry logic:

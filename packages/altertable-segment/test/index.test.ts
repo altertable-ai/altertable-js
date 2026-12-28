@@ -1057,6 +1057,28 @@ describe('Altertable Segment Destination', () => {
       );
     });
 
+    it('should send supported events before reporting an unsupported one', async () => {
+      mockFetch.mockResolvedValue({ status: 200 });
+      const base = {
+        messageId: 'msg-1',
+        timestamp: '2025-01-15T10:00:00.000Z',
+        userId: 'user-123',
+      };
+      const events: SegmentAnyEvent[] = [
+        { ...base, type: 'group', groupId: 'group-456', traits: {} },
+        { ...base, type: 'track', event: 'Checkout', properties: {} },
+      ];
+
+      await expect(onBatch(events, defaultSettings)).rejects.toThrow(
+        EventNotSupported
+      );
+      expect(mockFetch).toHaveBeenCalledOnce();
+      const payloads = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(payloads).toEqual([
+        expect.objectContaining({ event: 'Checkout' }),
+      ]);
+    });
+
     it('should handle empty batch', async () => {
       const events: SegmentAnyEvent[] = [];
 

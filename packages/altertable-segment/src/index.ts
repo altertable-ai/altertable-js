@@ -296,14 +296,26 @@ export async function onDelete(
   throw new EventNotSupported('delete is not supported');
 }
 
-/** Send a batch as one request per endpoint. */
+/**
+ * Send a batch as one request per endpoint. Unsupported events are reported after
+ * the others are sent, so one of them cannot block a whole batch.
+ */
 export async function onBatch(
   events: SegmentAnyEvent[],
   settings: FunctionSettings
 ): Promise<void> {
   const payloadsByEndpoint = new Map<Endpoint, Payload[]>();
+  let unsupportedError: unknown;
   for (const event of events) {
-    const { endpoint, payload } = toRequest(event);
+    let request: ReturnType<typeof toRequest>;
+    try {
+      request = toRequest(event);
+    } catch (error) {
+      if (!(error instanceof EventNotSupported)) throw error;
+      unsupportedError ??= error;
+      continue;
+    }
+    const { endpoint, payload } = request;
     const payloads = payloadsByEndpoint.get(endpoint) ?? [];
     payloads.push(payload);
     payloadsByEndpoint.set(endpoint, payloads);
@@ -314,4 +326,6 @@ export async function onBatch(
       sendToAltertable(endpoint, payloads, settings)
     )
   );
+
+  if (unsupportedError) throw unsupportedError;
 }
