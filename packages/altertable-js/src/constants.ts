@@ -28,6 +28,9 @@ export const RETRY_BASE_DELAY_MS = 1_000;
  */
 export const HTTP_REQUEST_MAX_ATTEMPTS = 4;
 
+/** Browsers reject keepalive requests once the pending bodies of a page exceed this size. */
+export const KEEPALIVE_MAX_BYTES = 64 * 1_024;
+
 export const EVENT_PAGEVIEW = '$pageview';
 
 export const PROPERTY_REFERER = '$referer';

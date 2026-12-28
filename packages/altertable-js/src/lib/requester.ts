@@ -1,4 +1,8 @@
-import { HTTP_REQUEST_MAX_ATTEMPTS, RETRY_BASE_DELAY_MS } from '../constants';
+import {
+  HTTP_REQUEST_MAX_ATTEMPTS,
+  KEEPALIVE_MAX_BYTES,
+  RETRY_BASE_DELAY_MS,
+} from '../constants';
 import type { DeliveryOptions, ExitRequest } from '../platform/types';
 import type { EventPayload } from '../types';
 import {
@@ -45,6 +49,34 @@ function getRetryDelayMs(baseDelayMs: number, attemptIndex: number): number {
   return exponentialMs * (0.5 + Math.random());
 }
 
+/** Bodies of pending keepalive requests. Browsers share one limit across a page. */
+let pendingKeepaliveBytes = 0;
+
+/**
+ * Reserve room for a keepalive request, which can outlive the page. Returns its
+ * release function, or undefined when the browser would reject the request.
+ */
+function reserveKeepalive(body: string): (() => void) | undefined {
+  // A character outside ASCII takes at most three bytes. Some runtimes lack TextEncoder.
+  const bytes = body.replace(/[\u0080-\uffff]/g, '...').length;
+  if (pendingKeepaliveBytes + bytes > KEEPALIVE_MAX_BYTES) {
+    return undefined;
+  }
+  pendingKeepaliveBytes += bytes;
+  return () => {
+    pendingKeepaliveBytes -= bytes;
+  };
+}
+
+/** Browsers count a request as pending until its response is read to the end. */
+async function finishResponse(response: Response): Promise<void> {
+  try {
+    await response.text();
+  } catch {
+    // The event was accepted, so an unreadable response must not cause a retry.
+  }
+}
+
 export class Requester<TPayload extends EventPayload> {
   private _config: Required<Omit<RequesterConfig, 'requestOptions'>>;
   private readonly _requestOptions: DeliveryOptions;
@@ -72,7 +104,7 @@ export class Requester<TPayload extends EventPayload> {
   }
 
   /**
-   * Sends a batch (JSON array body) with fetch + keepalive and retries transient failures.
+   * Sends a batch (JSON array body) with fetch (keepalive when small enough) and retries transient failures.
    * Cancellation aborts the current attempt, clears backoff, and resolves without retrying.
    */
   async sendBatch(
@@ -142,6 +174,8 @@ export class Requester<TPayload extends EventPayload> {
       () => controller.abort(),
       this._config.requestTimeout
     );
+    const releaseKeepalive = reserveKeepalive(body);
+    let accepted: Response | undefined;
 
     try {
       const response = await fetch(url, {
@@ -151,7 +185,7 @@ export class Requester<TPayload extends EventPayload> {
           'Content-Type': 'application/json',
         },
         body,
-        keepalive: true,
+        keepalive: releaseKeepalive !== undefined,
         signal: controller.signal,
       });
 
@@ -176,6 +210,7 @@ export class Requester<TPayload extends EventPayload> {
           }
         );
       }
+      accepted = response;
     } catch (error) {
       if (error instanceof ApiError) {
         throw error;
@@ -188,6 +223,12 @@ export class Requester<TPayload extends EventPayload> {
     } finally {
       clearTimeout(timeoutId);
       signal?.removeEventListener('abort', abort);
+      if (accepted) {
+        // Delivery is confirmed: do not make the caller wait for the body.
+        void finishResponse(accepted).then(releaseKeepalive);
+      } else {
+        releaseKeepalive?.();
+      }
     }
   }
 }

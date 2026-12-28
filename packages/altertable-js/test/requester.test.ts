@@ -150,6 +150,37 @@ describe('Requester', () => {
       expect(parsed).toEqual([first, second]);
     });
 
+    it('sends without keepalive when the body exceeds the browser limit', async () => {
+      requester = createRequester();
+      await requester.sendBatch('/track', [
+        createTrackEventPayload({ properties: { text: 'é'.repeat(33_000) } }),
+      ]);
+
+      expect(mockFetch.mock.calls[0][1].keepalive).toBe(false);
+    });
+
+    it('shares the keepalive limit until each response is read to the end', async () => {
+      requester = createRequester();
+      const payload = createTrackEventPayload({
+        properties: { text: 'x'.repeat(40_000) },
+      });
+      let finishBody = (_text: string) => {};
+      const body = new Promise<string>(resolve => {
+        finishBody = resolve;
+      });
+      mockFetch.mockResolvedValueOnce({ ok: true, text: () => body });
+
+      await requester.sendBatch('/track', [payload]);
+      await requester.sendBatch('/track', [payload]);
+      finishBody('');
+      await new Promise(resolve => setTimeout(resolve));
+      await requester.sendBatch('/track', [payload]);
+
+      expect(
+        mockFetch.mock.calls.map(([, options]) => options.keepalive)
+      ).toEqual([true, false, true]);
+    });
+
     it('should serialize a single-event batch as a one-element JSON array', async () => {
       const payload = createTrackEventPayload();
 
