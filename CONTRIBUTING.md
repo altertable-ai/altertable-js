@@ -6,6 +6,9 @@
 2. Use Bun 1.5.0 and Node 24.18.0 (see `.bun-version` and `.node-version`). Install dependencies: `bun install`
 3. Run tests: `bun run test`
 
+In a cloud session, setup is automatic. See [cloud environments](scripts/cloud/README.md)
+to configure one, run the integration tests, or allow a site that the network refuses.
+
 ## Making Changes
 
 1. Create a branch from `main`
