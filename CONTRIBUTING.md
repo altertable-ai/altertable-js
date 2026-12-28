@@ -12,7 +12,7 @@
 1. Create a branch from `main`
 2. Make your changes
 3. Add or update tests
-4. Run what CI runs: `bun run check`. It builds first, which `bun run typecheck` needs
+4. Run the main CI checks: `bun run check`. It builds first, which `bun run typecheck` needs
 5. Commit using [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, etc.)
 6. Open a pull request with a Conventional Commits title
 

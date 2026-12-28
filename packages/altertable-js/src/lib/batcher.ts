@@ -123,13 +123,11 @@ function resolveBatcherPersistence(
 
 function resolveBatcherConfig(config: BatcherConfig): ResolvedBatcherConfig {
   return {
-    send: config.send,
-    requestFlush: config.requestFlush,
+    ...config,
     flushEventThreshold: Math.max(1, config.flushEventThreshold),
     flushIntervalMs: Math.max(1, config.flushIntervalMs),
     maxBatchSize: Math.max(1, config.maxBatchSize),
     persistence: resolveBatcherPersistence(config.persistence),
-    onFallback: config.onFallback,
     isOnline: config.isOnline ?? (() => true),
   };
 }

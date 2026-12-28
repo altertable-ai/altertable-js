@@ -175,7 +175,6 @@ export class Requester<TPayload extends EventPayload> {
       this._config.requestTimeout
     );
     const releaseKeepalive = reserveKeepalive(body);
-    let accepted: Response | undefined;
 
     try {
       const response = await fetch(url, {
@@ -210,8 +209,10 @@ export class Requester<TPayload extends EventPayload> {
           }
         );
       }
-      accepted = response;
+      // Delivery is confirmed: do not make the caller wait for the body.
+      void finishResponse(response).then(releaseKeepalive);
     } catch (error) {
+      releaseKeepalive?.();
       if (error instanceof ApiError) {
         throw error;
       }
@@ -223,12 +224,6 @@ export class Requester<TPayload extends EventPayload> {
     } finally {
       clearTimeout(timeoutId);
       signal?.removeEventListener('abort', abort);
-      if (accepted) {
-        // Delivery is confirmed: do not make the caller wait for the body.
-        void finishResponse(accepted).then(releaseKeepalive);
-      } else {
-        releaseKeepalive?.();
-      }
     }
   }
 }
