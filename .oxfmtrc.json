@@ -5,6 +5,11 @@
   "endOfLine": "lf",
   "printWidth": 80,
   "experimentalSortPackageJson": false,
-  "ignorePatterns": ["**/generated/**", "**/__generated__/**", "specs/**"],
+  "ignorePatterns": [
+    "**/generated/**",
+    "**/__generated__/**",
+    "specs/**",
+    "**/CHANGELOG.md"
+  ],
   "sortImports": true
 }

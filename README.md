@@ -38,11 +38,8 @@ For detailed installation and usage instructions, see the package-specific docum
 ### Setup
 
 ```bash
-# Fetch the analytics spec, which typechecking and integration tests read
-git submodule update --init
-
-# Install dependencies
-bun install
+# Install dependencies, fetch the analytics spec, and build the packages
+bun run setup
 
 # Run tests
 bun run test
@@ -52,10 +49,12 @@ bun run test
 
 | Script             | Description                                                                                 |
 | ------------------ | ------------------------------------------------------------------------------------------- |
+| `setup`            | Prepare or update the checkout: spec, dependencies, and package builds                      |
+| `doctor`           | Report whether the checkout is ready, without changing it                                   |
 | `dev`              | Build, then watch all packages and examples                                                 |
 | `dev:packages`     | Watch packages only                                                                         |
 | `dev:examples`     | Watch examples only                                                                         |
-| `test`             | Run unit tests across all packages                                                          |
+| `test`             | Run unit tests across all packages and scripts                                              |
 | `test:watch`       | Run unit tests in watch mode                                                                |
 | `test:integration` | Build the core and React Native SDKs, then test them against a mock API. Start `mock` first |
 | `mock`             | Run the mock API with Docker                                                                |
@@ -73,7 +72,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the workflow, single-file tests, an
 Releases are automated with [release-please](https://github.com/googleapis/release-please):
 
 1. Merge conventional commits into `main` (`fix:` for patch, `feat:` for minor, `feat!:` for major)
-2. release-please opens/updates a release PR with version and changelog updates
+2. release-please opens/updates a release PR, titled `chore: release main`, with version and changelog updates
 3. Merge the release PR
 4. The `release-please.yml` workflow publishes the SDK packages to npm through trusted publishing
 
