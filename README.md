@@ -38,57 +38,35 @@ For detailed installation and usage instructions, see the package-specific docum
 ### Setup
 
 ```bash
+# Fetch the analytics spec, which typechecking and integration tests read
+git submodule update --init
+
 # Install dependencies
 bun install
-
-# Build all packages
-bun run build
 
 # Run tests
 bun run test
 ```
 
-### Development Workflow
+### Scripts
 
-| Step       | Command              | Description                                       |
-| ---------- | -------------------- | ------------------------------------------------- |
-| Start      | `bun run dev`        | Start all packages and examples in watch mode     |
-| Edit       | –                    | Modify files and changes auto-reflect in examples |
-| Test       | `bun run test:watch` | Run tests in watch mode                           |
-| Lint       | `bun run lint`       | Check code quality                                |
-| Type check | `bun run typecheck`  | Verify TypeScript types                           |
+| Script             | Description                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------- |
+| `dev`              | Build, then watch all packages and examples                                                 |
+| `dev:packages`     | Watch packages only                                                                         |
+| `dev:examples`     | Watch examples only                                                                         |
+| `test`             | Run unit tests across all packages                                                          |
+| `test:watch`       | Run unit tests in watch mode                                                                |
+| `test:integration` | Build the core and React Native SDKs, then test them against a mock API. Start `mock` first |
+| `mock`             | Run the mock API with Docker                                                                |
+| `build`            | Build all packages and examples                                                             |
+| `typecheck`        | Check types. Run `build` first                                                              |
+| `lint`, `lint:fix` | Report or fix lint issues                                                                   |
+| `format`           | Format the code                                                                             |
+| `check`            | Run everything CI requires, except the integration tests and `check:react-native`           |
+| `clean`            | Delete build output                                                                         |
 
-### Monorepo Scripts
-
-| Script         | Description                                                  |
-| -------------- | ------------------------------------------------------------ |
-| `dev`          | Start development environment with all packages and examples |
-| `dev:packages` | Start development mode for all packages only                 |
-| `dev:examples` | Start development mode for all examples only                 |
-| `build`        | Build all packages                                           |
-| `clean`        | Clean all build artifacts                                    |
-| `typecheck`    | Run TypeScript type checking across all packages             |
-| `lint`         | Run `bun lint` across the monorepo                           |
-| `lint:fix`     | Fix lint issues across the monorepo                          |
-| `format`       | Format the monorepo with `bun fmt`                           |
-| `format:check` | Check formatting across the monorepo                         |
-| `test`         | Run tests across all packages                                |
-| `test:watch`   | Run tests in watch mode across all packages                  |
-
-## Testing
-
-The monorepo uses [Vitest](https://vitest.dev/) for testing:
-
-```bash
-# Run all tests
-bun run test
-
-# Run tests in watch mode
-bun run test:watch
-
-# Run tests for a specific package
-cd packages/altertable-js && bun run test
-```
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the workflow, single-file tests, and tooling details.
 
 ## Releasing
 
@@ -107,15 +85,12 @@ Configure the npm trusted publisher for all three packages with the GitHub organ
 
 - [Core SDK Documentation](./packages/altertable-js/README.md)
 - [React SDK Documentation](./packages/altertable-react/README.md)
+- [React Native SDK Documentation](./packages/altertable-react-native/README.md)
 - [API Reference](./packages/altertable-js/README.md#api-reference)
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+See [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License
 

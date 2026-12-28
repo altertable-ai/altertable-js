@@ -18,12 +18,12 @@ import {
 } from '../../packages/altertable-react-native/dist/index.mjs';
 import { emitAppState } from '../../packages/altertable-react-native/test/reactNativeMock';
 import {
+  apiKey,
   createFetchInterceptor,
+  endpoint,
   trackEventsOnPath,
 } from './integration-helpers';
 
-const endpoint = process.env.ALTERTABLE_ENDPOINT ?? 'http://127.0.0.1:15001';
-const apiKey = process.env.ALTERTABLE_API_KEY ?? 'valid_api_key';
 const interceptor = createFetchInterceptor();
 const clients: ReactNativeClient[] = [];
 const nativeFetch = globalThis.fetch.bind(globalThis);

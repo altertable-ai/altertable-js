@@ -6,17 +6,16 @@ import {
 } from '../../packages/altertable-js/dist/index.js';
 import {
   aliasEventsOnPath,
+  apiKey,
   BURST_FLUSH_EVENT_THRESHOLD,
   BURST_FLUSH_INTERVAL_MS,
   createFetchInterceptor,
+  endpoint,
   identifyEventsOnPath,
   isTrackPayload,
   ONE_DAY_MS,
   trackEventsOnPath,
 } from './integration-helpers.js';
-
-const endpoint = process.env.ALTERTABLE_ENDPOINT ?? 'http://127.0.0.1:15001';
-const apiKey = process.env.ALTERTABLE_API_KEY ?? 'valid_api_key';
 
 const interceptor = createFetchInterceptor();
 

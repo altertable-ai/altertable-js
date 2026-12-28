@@ -77,9 +77,6 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build core and React Native SDK packages
-        run: bun run --filter @altertable/altertable-js --filter @altertable/altertable-react-native build
-
       - name: Run built SDK integration tests
         run: bun run test:integration
 
@@ -104,7 +101,5 @@ jobs:
           bun-version-file: .bun-version
       - name: Install dependencies
         run: bun install --frozen-lockfile
-      - name: Build SDK packages
-        run: bun run --filter @altertable/altertable-js --filter @altertable/altertable-react-native build
       - name: Check packed SDK types and platform bundles
         run: bun run check:react-native ${{ matrix.runtime }}

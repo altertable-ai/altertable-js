@@ -2,7 +2,12 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { altertable } from '../../packages/altertable-js/dist/index.js';
-import { createFetchInterceptor, eventsOnPath } from './integration-helpers';
+import {
+  apiKey,
+  createFetchInterceptor,
+  endpoint,
+  eventsOnPath,
+} from './integration-helpers';
 
 const interceptor = createFetchInterceptor();
 beforeAll(() => interceptor.install());
@@ -11,23 +16,20 @@ afterAll(() => interceptor.restore());
 it('accepts unprefixed source context and identity operations through the built SDK', async () => {
   let capture: (event: unknown) => void;
   const errors: Error[] = [];
-  const cleanup = altertable.init(
-    process.env.ALTERTABLE_API_KEY ?? 'valid_api_key',
-    {
-      baseUrl: process.env.ALTERTABLE_ENDPOINT ?? 'http://127.0.0.1:15001',
-      persistence: 'memory',
-      eventPersistence: false,
-      adapters: {
-        posthog: {
-          on: (_name, callback) => {
-            capture = callback;
-            return () => {};
-          },
+  const cleanup = altertable.init(apiKey, {
+    baseUrl: endpoint,
+    persistence: 'memory',
+    eventPersistence: false,
+    adapters: {
+      posthog: {
+        on: (_name, callback) => {
+          capture = callback;
+          return () => {};
         },
       },
-      onError: error => errors.push(error),
-    }
-  );
+    },
+    onError: error => errors.push(error),
+  });
   try {
     const timestamp = new Date('2026-09-21T10:00:00.000Z');
     capture!({
