@@ -76,7 +76,7 @@ Initializes the Altertable SDK with your API key and optional configuration.
 altertable.init('YOUR_API_KEY');
 ```
 
-Calling `init` again replaces configuration and **discards** any events still in the outbound batch buffer. If you need them sent first (for example before switching API keys), `await altertable.flush()` before calling `init` again.
+Calling `init` again replaces configuration and **discards** any events still in the outbound batch buffer. If you need them sent first (for example before switching API keys), `await altertable.flush()` before calling `init` again. `flush()` rejects if a request still fails after its retries; the events stay buffered.
 
 ### Event Tracking
 
@@ -406,6 +406,8 @@ add a `search_term` property after reviewing which values are safe to send.
 Altertable can persist unsent event payloads so they survive reloads and send when the browser comes back online. By default, event payloads use the same storage strategy as [`persistence`](#altertableconfig), but cookie-backed strategies store event payloads in `localStorage` only.
 
 If you do not want event payloads written to durable browser storage, set `eventPersistence: false`. Events will still batch in memory for the current page session, but they will not survive a reload.
+
+The buffer keeps the newest 1,000 events, or 512 KB when persisted, and logs a warning for each older event it drops. An event whose properties cannot be serialized to JSON is dropped and passed to `onError`.
 
 ```javascript
 altertable.init('YOUR_API_KEY', {

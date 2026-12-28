@@ -1,10 +1,11 @@
-# Contributing to @altertable/altertable-js and @altertable/altertable-react
+# Contributing to the Altertable JavaScript SDKs
 
 ## Development Setup
 
 1. Fork and clone the repository
 2. Use Bun 1.5.0 and Node 24.18.0 (see `.bun-version` and `.node-version`). Install dependencies: `bun install`
-3. Run tests: `bun run test`
+3. Fetch the analytics spec that typechecking and integration tests read: `git submodule update --init`
+4. Run tests: `bun run test`. They use the sources, so they need no build
 
 In a cloud session, setup is automatic. See [cloud environments](scripts/cloud/README.md)
 to configure one, run the integration tests, or allow a site that the network refuses.
@@ -14,9 +15,9 @@ to configure one, run the integration tests, or allow a site that the network re
 1. Create a branch from `main`
 2. Make your changes
 3. Add or update tests
-4. Run the full check suite: `bun run check`
+4. Run the main CI checks: `bun run check`. It builds first, which `bun run typecheck` needs
 5. Commit using [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, etc.)
-6. Open a pull request
+6. Open a pull request with a Conventional Commits title
 
 ## Code Style
 
@@ -25,13 +26,13 @@ This project uses `bun lint` for linting and `bun fmt` for formatting. Run `bun 
 ## Tests
 
 - Unit tests are required for all new functionality
-- Integration tests run in CI when credentials are available
-- Run tests locally: `bun run test`
+- Run every unit test with `bun run test`, or one file from its package: `cd packages/altertable-js && bunx vitest run test/batcher.test.ts`
+- Integration tests send requests from the built SDKs to a mock API, which needs Docker but no credentials. Start it with `bun run mock`, then run `bun run test:integration` in another terminal
 
 ## Pull Requests
 
 - Keep PRs focused on a single change
-- Update `CHANGELOG.md` under `[Unreleased]`
+- Leave `CHANGELOG.md` and versions alone: release-please updates them from commit messages
 - Ensure CI passes before requesting review
 
 ## Workspace tooling
@@ -41,7 +42,7 @@ Expo examples. `bun run dev` builds once before starting all watchers; use
 `dev:packages` or `dev:examples` to select a subset. `bun run test` exits after
 running tests; `bun run test:watch` keeps watching.
 
-`bun run check` runs builds, typechecking, linting, Knip, formatting, tests, and
+`bun run check` runs formatting, builds, typechecking, linting, Knip, tests, and
 `check:package`. Workspace dependency installation stays separate. `check:package` preserves
 the gzip budgets, parses the snippet as ES5, executes the browser global, and
 qualifies packed core/React consumers with React 16.14 and current React, using
@@ -51,7 +52,7 @@ an isolated installation. Node selects the core/React SDK CJS builds for React
 16.14 interoperability and a shared singleton;
 browser bundlers select ESM. Native packed-consumer checks remain separate:
 
-```fish
+```bash
 bun run check:react-native minimum
 bun run check:react-native current
 ```
@@ -83,10 +84,10 @@ updates assumption.
 
 ## Pinned analytics spec checks
 
-Initialize the `specs` submodule with `git submodule update --init` before
-running repository checks. The integration suite loads the v0.14.0 audience,
+The integration suite loads the v0.14.0 audience,
 URL-reduction and environment-deprecation fixtures from that pin and exercises
-the built public client against an ephemeral loopback HTTP server. Run it with
+the built public client against an ephemeral loopback HTTP server. It needs no
+mock API. Run it alone with
 `bun run --filter @altertable/altertable-js build` followed by
 `bunx vitest run --config scripts/integration/vitest.config.ts scripts/integration/spec-fixtures.integration.test.ts`.
 

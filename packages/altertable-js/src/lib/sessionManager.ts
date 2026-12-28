@@ -43,8 +43,7 @@ export class SessionManager {
     this._storage = options.storage;
     this._storageKey = options.storageKey;
     this._logger = options.logger;
-    this._defaultTrackingConsent =
-      options.defaultTrackingConsent ?? TrackingConsent.PENDING;
+    this._defaultTrackingConsent = options.defaultTrackingConsent;
     this._sessionData = this._createDefaultSessionData();
   }
 
@@ -156,19 +155,10 @@ export class SessionManager {
     return false;
   }
 
-  reset({
-    resetDeviceId = false,
-    resetTrackingConsent = false,
-  }: {
-    resetDeviceId?: boolean;
-    resetTrackingConsent?: boolean;
-  } = {}): void {
+  /** Starts a new anonymous identity and session. Tracking consent is kept. */
+  reset({ resetDeviceId = false }: { resetDeviceId?: boolean } = {}): void {
     if (resetDeviceId) {
       this._sessionData.deviceId = this._generateDeviceId();
-    }
-
-    if (resetTrackingConsent) {
-      this._sessionData.trackingConsent = this._defaultTrackingConsent;
     }
 
     this._sessionData.sessionId = this._generateSessionId();

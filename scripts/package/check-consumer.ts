@@ -53,16 +53,31 @@ try {
     path.join(root, 'packages/altertable-js/dist/index.global.js'),
     'utf8'
   );
-  const context = {
-    console,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-  };
-  runInNewContext(
-    `${globalBundle}\nif (typeof Altertable.Altertable !== 'function') throw new Error('Missing global SDK');`,
-    context
+  // Send an event, so a build-time constant left undefined fails here.
+  const globalRequests: string[] = [];
+  await runInNewContext(
+    `${globalBundle}
+const client = new Altertable.Altertable();
+client.init('key', { autoCapture: false, persistence: 'memory' });
+client.track('global consumer');
+client.flush();`,
+    {
+      console,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval,
+      AbortController,
+      fetch: async (_url: string, { body }: { body: string }) => {
+        globalRequests.push(body);
+        return { ok: true };
+      },
+    }
+  );
+  assert.equal(globalRequests.length, 1, 'The global SDK must send events');
+  assert.equal(
+    JSON.parse(globalRequests[0]!)[0].properties.$lib,
+    coreManifest.name
   );
   const snippet = await readFile(
     path.join(root, 'packages/altertable-snippet/dist/index.global.js'),

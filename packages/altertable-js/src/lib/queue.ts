@@ -24,7 +24,7 @@ export class Queue<TItem> {
   }
 
   flush(): TItem[] {
-    const items = [...this._items];
+    const items = this._items;
     this._items = [];
     return items;
   }
