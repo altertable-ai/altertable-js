@@ -14,6 +14,10 @@
 
 ## [Unreleased]
 
+### Chores
+
+- Patch parse5, semver, glob, uuid, and the compatible Kysely branch in the repository development lockfile without changing direct dependency pins or published SDK dependencies.
+
 ### Tests
 
 - Reconcile the pinned v0.14.0 analytics spec with existing audience and environment-deprecation behavior, using shared fixtures through the public client and real HTTP delivery.
