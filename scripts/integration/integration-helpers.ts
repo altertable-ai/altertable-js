@@ -5,6 +5,18 @@ import type {
   TrackPayload,
 } from '../../packages/altertable-js/src/types';
 
+export const endpoint =
+  process.env.ALTERTABLE_ENDPOINT ?? 'http://127.0.0.1:15001';
+export const apiKey = process.env.ALTERTABLE_API_KEY ?? 'valid_api_key';
+
+// Fail at once: without a server, every test would retry until it times out.
+await fetch(endpoint).catch(cause => {
+  throw new Error(
+    `No Altertable API at ${endpoint}. Start one with \`bun run mock\`, which needs Docker.`,
+    { cause }
+  );
+});
+
 export const ONE_DAY_MS = 86_400_000;
 export const BURST_FLUSH_EVENT_THRESHOLD = 20;
 export const BURST_FLUSH_INTERVAL_MS = 30_000;

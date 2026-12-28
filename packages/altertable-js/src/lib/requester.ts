@@ -1,4 +1,9 @@
-import { HTTP_REQUEST_MAX_ATTEMPTS, RETRY_BASE_DELAY_MS } from '../constants';
+import {
+  HTTP_REQUEST_MAX_ATTEMPTS,
+  KEEPALIVE_MAX_BYTES,
+  RETRY_BASE_DELAY_MS,
+} from '../constants';
+import type { DeliveryOptions, ExitRequest } from '../platform/types';
 import type { EventPayload } from '../types';
 import {
   ApiError,
@@ -12,12 +17,19 @@ export type RequesterConfig = {
   apiKey: string;
   requestTimeout: number;
   /** Applied to normal, retry, and exit delivery. */
-  requestOptions?: Pick<RequestInit, 'credentials' | 'referrerPolicy'>;
+  requestOptions?: DeliveryOptions;
   /** @internal Override for tests — defaults to {@link HTTP_REQUEST_MAX_ATTEMPTS}; clamped to at least 1. */
   maxHttpAttempts?: number;
   /** @internal Override for tests — defaults to {@link RETRY_BASE_DELAY_MS}. */
   retryBaseDelayMs?: number;
 };
+
+/** Every transport sends the same body, without the deprecated environment. */
+function serializePayloads(payloads: EventPayload[]): string {
+  return JSON.stringify(
+    payloads.map(({ environment: _environment, ...payload }) => payload)
+  );
+}
 
 function waitForRetry(durationMs: number, signal?: AbortSignal): Promise<void> {
   return new Promise(resolve => {
@@ -37,12 +49,37 @@ function getRetryDelayMs(baseDelayMs: number, attemptIndex: number): number {
   return exponentialMs * (0.5 + Math.random());
 }
 
+/** Bodies of pending keepalive requests. Browsers share one limit across a page. */
+let pendingKeepaliveBytes = 0;
+
+/**
+ * Reserve room for a keepalive request, which can outlive the page. Returns its
+ * release function, or undefined when the browser would reject the request.
+ */
+function reserveKeepalive(body: string): (() => void) | undefined {
+  // A character outside ASCII takes at most three bytes. Some runtimes lack TextEncoder.
+  const bytes = body.replace(/[\u0080-\uffff]/g, '...').length;
+  if (pendingKeepaliveBytes + bytes > KEEPALIVE_MAX_BYTES) {
+    return undefined;
+  }
+  pendingKeepaliveBytes += bytes;
+  return () => {
+    pendingKeepaliveBytes -= bytes;
+  };
+}
+
+/** Browsers count a request as pending until its response is read to the end. */
+async function finishResponse(response: Response): Promise<void> {
+  try {
+    await response.text();
+  } catch {
+    // The event was accepted, so an unreadable response must not cause a retry.
+  }
+}
+
 export class Requester<TPayload extends EventPayload> {
   private _config: Required<Omit<RequesterConfig, 'requestOptions'>>;
-  private readonly _requestOptions: Pick<
-    RequestInit,
-    'credentials' | 'referrerPolicy'
-  >;
+  private readonly _requestOptions: DeliveryOptions;
 
   constructor(config: RequesterConfig) {
     const { requestOptions, ...options } = config;
@@ -67,7 +104,7 @@ export class Requester<TPayload extends EventPayload> {
   }
 
   /**
-   * Sends a batch (JSON array body) with fetch + keepalive and retries transient failures.
+   * Sends a batch (JSON array body) with fetch (keepalive when small enough) and retries transient failures.
    * Cancellation aborts the current attempt, clears backoff, and resolves without retrying.
    */
   async sendBatch(
@@ -78,33 +115,20 @@ export class Requester<TPayload extends EventPayload> {
     if (payloads.length === 0) {
       return;
     }
-    await this._sendWithFetchRetry(
-      path,
-      JSON.stringify(
-        payloads.map(({ environment: _environment, ...payload }) => payload)
-      ),
-      signal
-    );
+    await this._sendWithFetchRetry(path, serializePayloads(payloads), signal);
   }
 
   /** Format a request for a platform-owned best-effort exit transport. */
   sendUnload(
     path: string,
     payloads: TPayload[],
-    send: (
-      request: { url: string; body: string } & Pick<
-        RequestInit,
-        'credentials' | 'referrerPolicy'
-      >
-    ) => void
+    send: (request: ExitRequest) => void
   ): void {
     if (payloads.length > 0) {
       send({
         ...this._requestOptions,
         url: this._constructUrl(path),
-        body: JSON.stringify(
-          payloads.map(({ environment: _environment, ...payload }) => payload)
-        ),
+        body: serializePayloads(payloads),
       });
     }
   }
@@ -115,35 +139,26 @@ export class Requester<TPayload extends EventPayload> {
     signal?: AbortSignal
   ): Promise<void> {
     const url = this._constructUrl(path);
-    let lastError: unknown;
+    const { maxHttpAttempts, retryBaseDelayMs } = this._config;
 
-    const maxAttempts = this._config.maxHttpAttempts;
-    const baseDelay = this._config.retryBaseDelayMs;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      if (attempt > 0) {
-        const waitMs = getRetryDelayMs(baseDelay, attempt - 1);
-        await waitForRetry(waitMs, signal);
-      }
-
-      if (signal?.aborted) return;
-
+    for (let attempt = 1; !signal?.aborted; attempt++) {
       try {
         await this._sendOnceWithFetch(url, body, signal);
         return;
       } catch (error) {
         if (signal?.aborted) return;
-        lastError = error;
-        if (!isRetryableHttpDeliveryError(error)) {
-          throw error;
-        }
-        if (attempt === maxAttempts - 1) {
+        if (
+          attempt >= maxHttpAttempts ||
+          !isRetryableHttpDeliveryError(error)
+        ) {
           throw error;
         }
       }
+      await waitForRetry(
+        getRetryDelayMs(retryBaseDelayMs, attempt - 1),
+        signal
+      );
     }
-
-    throw lastError;
   }
 
   private async _sendOnceWithFetch(
@@ -159,6 +174,7 @@ export class Requester<TPayload extends EventPayload> {
       () => controller.abort(),
       this._config.requestTimeout
     );
+    const releaseKeepalive = reserveKeepalive(body);
 
     try {
       const response = await fetch(url, {
@@ -168,7 +184,7 @@ export class Requester<TPayload extends EventPayload> {
           'Content-Type': 'application/json',
         },
         body,
-        keepalive: true,
+        keepalive: releaseKeepalive !== undefined,
         signal: controller.signal,
       });
 
@@ -181,13 +197,6 @@ export class Requester<TPayload extends EventPayload> {
           // If parsing fails, continue without parsed response
         }
 
-        let payloadForContext: unknown = body;
-        try {
-          payloadForContext = JSON.parse(body) as unknown;
-        } catch {
-          // Keep raw body string for request context
-        }
-
         throw new ApiError(
           response.status,
           response.statusText,
@@ -196,11 +205,14 @@ export class Requester<TPayload extends EventPayload> {
           {
             url,
             method: 'POST',
-            payload: payloadForContext,
+            payload: JSON.parse(body) as unknown,
           }
         );
       }
+      // Delivery is confirmed: do not make the caller wait for the body.
+      void finishResponse(response).then(releaseKeepalive);
     } catch (error) {
+      releaseKeepalive?.();
       if (error instanceof ApiError) {
         throw error;
       }

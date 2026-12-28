@@ -37,6 +37,7 @@ import { Requester } from './lib/requester';
 import { captureRuntimeContext, RuntimeContext } from './lib/runtimeContext';
 import { SessionManager } from './lib/sessionManager';
 import {
+  moveLegacyItem,
   selectEventStorage,
   selectStorage,
   type StorageApi,
@@ -56,6 +57,7 @@ import {
   EventProperties,
   EventType,
   IdentifyPayload,
+  SessionId,
   TrackPayload,
   TrackingMode,
   TransformEvent,
@@ -147,27 +149,8 @@ export type AltertableConfigUpdates = Omit<AltertableConfig, 'mode'> & {
   mode?: never;
 };
 
-type ResolvedAltertableConfigKeys =
-  | 'mode'
-  | 'baseUrl'
-  | 'autoCapture'
-  | 'debug'
-  | 'persistence'
-  | 'trackingConsent'
-  | 'flushEventThreshold'
-  | 'flushIntervalMs'
-  | 'maxBatchSize';
-
-/** Configuration after defaults are applied (including explicit `undefined` overrides). */
-type ResolvedAltertableConfig = Omit<
-  AltertableConfig,
-  ResolvedAltertableConfigKeys
-> &
-  Required<Pick<AltertableConfig, ResolvedAltertableConfigKeys>> & {
-    eventPersistence: Persistence | false;
-  };
-
-const DEFAULT_CONFIG: ResolvedAltertableConfig = {
+/** Every option with a fixed default. Adding one here also makes it required below. */
+const DEFAULT_CONFIG = {
   mode: 'product',
   autoCapture: true,
   baseUrl: 'https://api.altertable.ai',
@@ -176,59 +159,69 @@ const DEFAULT_CONFIG: ResolvedAltertableConfig = {
   flushIntervalMs: DEFAULT_FLUSH_INTERVAL_MS,
   maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
   persistence: 'localStorage+cookie',
-  eventPersistence: 'localStorage+cookie',
-  release: undefined,
   trackingConsent: TrackingConsent.GRANTED,
-};
+} satisfies AltertableConfig;
 
-function resolveAltertableConfig(
-  partial: AltertableConfig
-): ResolvedAltertableConfig {
-  const { environment: _environment, ...options } = partial;
-  const merged: AltertableConfig = { ...DEFAULT_CONFIG, ...options };
-  const mode = merged.mode ?? DEFAULT_CONFIG.mode;
+type DefaultedConfig = Required<
+  Pick<AltertableConfig, keyof typeof DEFAULT_CONFIG>
+>;
+
+/** Configuration after defaults are applied (including explicit `undefined` overrides). */
+type ResolvedAltertableConfig = Omit<
+  AltertableConfig,
+  keyof DefaultedConfig | 'environment'
+> &
+  DefaultedConfig & { eventPersistence: Persistence | false };
+
+function resolveAltertableConfig({
+  environment: _environment,
+  ...options
+}: AltertableConfig): ResolvedAltertableConfig {
+  const defaulted = Object.fromEntries(
+    Object.entries(DEFAULT_CONFIG).map(([key, defaultValue]) => [
+      key,
+      options[key as keyof DefaultedConfig] ?? defaultValue,
+    ])
+  ) as DefaultedConfig;
+  const config = {
+    ...options,
+    ...defaulted,
+    eventPersistence:
+      options.eventPersistence === undefined
+        ? defaulted.persistence
+        : options.eventPersistence,
+  };
+  const hasAdapter = hasConfiguredAdapter(config.adapters);
+
   invariant(
-    mode === 'product' || mode === 'audience',
+    config.mode === 'product' || config.mode === 'audience',
     'Invalid tracking mode. Use "product" or "audience".'
   );
-  invariant(
-    mode !== 'audience' || !hasConfiguredAdapter(merged.adapters),
-    'Audience measurement cannot be combined with analytics adapters.'
-  );
-  const persistence =
-    mode === 'audience'
-      ? 'memory'
-      : (merged.persistence ?? DEFAULT_CONFIG.persistence);
-  return {
-    ...merged,
-    mode,
-    baseUrl: merged.baseUrl ?? DEFAULT_CONFIG.baseUrl,
-    autoCapture: hasConfiguredAdapter(partial.adapters)
-      ? false
-      : (partial.autoCapture ?? true),
-    debug: merged.debug ?? DEFAULT_CONFIG.debug,
-    persistence,
-    eventPersistence:
-      mode === 'audience'
-        ? false
-        : partial.eventPersistence === undefined
-          ? persistence
-          : partial.eventPersistence,
-    trackingConsent: merged.trackingConsent ?? DEFAULT_CONFIG.trackingConsent,
-    flushEventThreshold: Math.max(
-      1,
-      merged.flushEventThreshold ?? DEFAULT_FLUSH_EVENT_THRESHOLD
-    ),
-    flushIntervalMs: Math.max(
-      1,
-      merged.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS
-    ),
-    maxBatchSize: Math.max(1, merged.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE),
-  };
+  if (config.mode === 'audience') {
+    invariant(
+      !hasAdapter,
+      'Audience measurement cannot be combined with analytics adapters.'
+    );
+    return { ...config, persistence: 'memory', eventPersistence: false };
+  }
+  return hasAdapter ? { ...config, autoCapture: false } : config;
 }
 
+/** Everything init() creates together and replaces together. */
+type Runtime = {
+  batcher: BatcherApi;
+  requester: Requester<EventPayload>;
+  sessionManager: SessionManager;
+  identityStorage: StorageApi;
+  identityStorageKey: string;
+  /** Absent when events are kept in memory only. */
+  eventStorage: StorageApi | undefined;
+  eventStorageKey: string;
+};
+
 export class Altertable {
-  private _batcher: BatcherApi | undefined;
+  /** Present from init(), except while initialization fails. */
+  private _runtime: Runtime | undefined;
   /** The caller's preference, preserved while an adapter forces autocapture off. */
   private _requestedAutoCapture: boolean | undefined;
   private _adapterSubscription: AdapterSubscription | undefined;
@@ -241,36 +234,39 @@ export class Altertable {
   private _lifecycleOwner: object | undefined;
   private _unsubscribeUrlChanges: (() => void) | undefined;
   private _unsubscribeLifecycle: (() => void) | undefined;
-  private _config: ResolvedAltertableConfig = { ...DEFAULT_CONFIG };
+  private _config = resolveAltertableConfig({});
   private _queue: Queue<QueueItem>;
-  private _isInitialized = false;
   private _lastUrl: string | null;
   private _logger = createDebugLogger('Altertable');
   private _referrer: string | null;
-  private _requesterState: Requester<EventPayload> | undefined;
-  private _sessionManagerState: SessionManager | undefined;
-  private _eventStorage: StorageApi | undefined;
   private _hasExplicitEventPersistence = false;
-  private _identityStorage: StorageApi | undefined;
-  private _eventStorageKey: string | undefined;
-  private _identityStorageKey: string | undefined;
+
+  private get _isInitialized(): boolean {
+    return this._runtime !== undefined;
+  }
+
+  private _requireRuntime(): Runtime {
+    invariant(this._runtime, 'The client is not initialized.');
+    return this._runtime;
+  }
+
+  private get _batcher(): BatcherApi {
+    return this._requireRuntime().batcher;
+  }
 
   private get _requester(): Requester<EventPayload> {
-    invariant(this._requesterState, 'Requester is not available.');
-    return this._requesterState;
+    return this._requireRuntime().requester;
   }
 
   private get _sessionManager(): SessionManager {
-    invariant(this._sessionManagerState, 'Session manager is not available.');
-    return this._sessionManagerState;
-  }
-
-  private _requireBatcher(): BatcherApi {
-    invariant(this._batcher, 'Batcher is not available.');
-    return this._batcher;
+    return this._requireRuntime().sessionManager;
   }
 
   private readonly _platform: Platform;
+  private readonly _storageHandlers = {
+    onFallback: (message: string) => this._logger.warn(message),
+    onError: (error: Error) => this._notifyError(error),
+  };
 
   constructor(platform: Platform = browserPlatform) {
     this._platform = platform;
@@ -318,45 +314,37 @@ export class Altertable {
     this._automaticFlushTask = undefined;
     this._automaticFlushRequested = false;
     this._exiting = false;
-    if (this._isInitialized) {
-      if (this._eventStorage && this._eventStorageKey !== undefined) {
-        this._eventStorage.removeItem(this._eventStorageKey);
-      }
+    if (this._runtime) {
+      this._runtime.eventStorage?.removeItem(this._runtime.eventStorageKey);
       this._queue.clear();
     }
-    this._isInitialized = false;
+    this._runtime = undefined;
 
     this._warnDeprecatedEnvironment(config);
     this._requestedAutoCapture = config.autoCapture;
     this._config = resolvedConfig;
     this._hasExplicitEventPersistence = config.eventPersistence !== undefined;
     const storageKeys = getStorageKeys(apiKey);
-    this._identityStorageKey = storageKeys.session;
-    this._eventStorageKey = storageKeys.events;
     const context = this._platform.getContext();
     this._referrer = context.referrer ?? null;
     this._lastUrl = context.url ?? null;
-    this._identityStorage = selectStorage(this._config.persistence, {
-      onFallback: message => this._logger.warn(message),
-      onError: error => this._notifyError(error),
-    });
-    this._eventStorage = this._selectEventStorage(
+    const identityStorage = selectStorage(
+      this._config.persistence,
+      this._storageHandlers
+    );
+    const eventStorage = this._selectEventStorage(
       this._config.eventPersistence
     );
     const legacyKeys = getLegacyStorageKeys(apiKey, config.environment);
-    this._identityStorageKey = this._migrateLegacyStorage(
-      this._identityStorage,
+    const identityStorageKey = moveLegacyItem(
+      identityStorage,
       legacyKeys.session,
       storageKeys.session
     );
-    if (this._eventStorage) {
-      this._eventStorageKey = this._migrateLegacyStorage(
-        this._eventStorage,
-        legacyKeys.events,
-        storageKeys.events
-      );
-    }
-    this._requesterState = new Requester({
+    const eventStorageKey = eventStorage
+      ? moveLegacyItem(eventStorage, legacyKeys.events, storageKeys.events)
+      : storageKeys.events;
+    const requester = new Requester<EventPayload>({
       baseUrl: this._config.baseUrl,
       apiKey,
       requestTimeout: REQUEST_TIMEOUT_MS,
@@ -368,18 +356,22 @@ export class Altertable {
     // Non-retryable failures are logged in _handleSendError and not rethrown, so the
     // batcher does not requeue those chunks. Retryable failures rethrow so batcher.ts
     // can prepend the chunk back onto the buffer.
-    this._batcher = createBatcher({
+    const batcher = createBatcher({
       flushEventThreshold: this._config.flushEventThreshold,
       flushIntervalMs: this._config.flushIntervalMs,
       maxBatchSize: this._config.maxBatchSize,
-      persistence: this._getBatcherPersistence(),
+      persistence: eventStorage && {
+        storage: eventStorage,
+        storageKey: eventStorageKey,
+      },
+      onFallback: this._storageHandlers.onFallback,
       isOnline: () => this._canDeliver(),
       requestFlush: this._platform.prepareDelivery
         ? trigger => this._requestAutomaticFlush(trigger === 'threshold')
         : undefined,
       send: async (eventType, payloads, signal) => {
         try {
-          await this._requester.sendBatch(`/${eventType}`, payloads, signal);
+          await requester.sendBatch(`/${eventType}`, payloads, signal);
         } catch (error) {
           this._handleSendError(eventType, error, payloads);
           if (isRetryableHttpDeliveryError(error)) {
@@ -388,15 +380,23 @@ export class Altertable {
         }
       },
     });
-    this._sessionManagerState = new SessionManager({
-      storage: this._identityStorage,
-      storageKey: this._identityStorageKey,
+    const sessionManager = new SessionManager({
+      storage: identityStorage,
+      storageKey: identityStorageKey,
       logger: this._logger,
       defaultTrackingConsent: this._config.trackingConsent,
     });
-    this._sessionManager.init();
+    sessionManager.init();
 
-    this._isInitialized = true;
+    this._runtime = {
+      batcher,
+      requester,
+      sessionManager,
+      identityStorage,
+      identityStorageKey,
+      eventStorage,
+      eventStorageKey,
+    };
 
     if (this._config.debug) {
       this._logger.logHeader();
@@ -412,17 +412,17 @@ export class Altertable {
       this._unsubscribeLifecycle = this._subscribeLifecycle();
     } catch (error) {
       this._stopRuntime();
-      this._isInitialized = false;
+      this._runtime = undefined;
       throw error;
     }
 
     this._deliveryActive = true;
-    const trackingConsent = this._sessionManager.getTrackingConsent();
+    const trackingConsent = sessionManager.getTrackingConsent();
     if (trackingConsent === TrackingConsent.DENIED) {
       this._queue.clear();
-      this._batcher.clear();
+      batcher.clear();
     } else {
-      this._batcher.start();
+      batcher.start();
       if (trackingConsent === TrackingConsent.GRANTED) this._flushQueue();
     }
     if (
@@ -456,8 +456,9 @@ export class Altertable {
   configure(
     /** Configuration updates to apply */ updates: AltertableConfigUpdates
   ) {
+    const runtime = this._runtime;
     invariant(
-      this._isInitialized,
+      runtime,
       'The client must be initialized with init() before configuring.'
     );
     // JavaScript callers can supply initialization-only options.
@@ -465,13 +466,6 @@ export class Altertable {
     invariant(
       mode === undefined || mode === this._config.mode,
       'Call init() to change the tracking mode. Events and identities cannot be migrated between modes.'
-    );
-
-    invariant(
-      this._identityStorage &&
-        this._identityStorageKey &&
-        this._eventStorageKey,
-      'Storage is not available.'
     );
 
     const requestedAutoCapture =
@@ -502,35 +496,35 @@ export class Altertable {
     const eventPersistenceChanged =
       nextConfig.eventPersistence !== this._config.eventPersistence;
     const nextIdentityStorage = identityPersistenceChanged
-      ? selectStorage(nextConfig.persistence, {
-          onFallback: message => this._logger.warn(message),
-          onError: error => this._notifyError(error),
-        })
-      : this._identityStorage;
+      ? selectStorage(nextConfig.persistence, this._storageHandlers)
+      : runtime.identityStorage;
     const nextEventStorage = eventPersistenceChanged
       ? this._selectEventStorage(nextConfig.eventPersistence)
-      : this._eventStorage;
+      : runtime.eventStorage;
 
     // Keep the original sources for retries if either migration throws.
     if (identityPersistenceChanged) {
-      nextIdentityStorage.migrate(this._identityStorage, [
-        this._identityStorageKey,
+      nextIdentityStorage.migrate(runtime.identityStorage, [
+        runtime.identityStorageKey,
       ]);
     }
-    if (eventPersistenceChanged && this._eventStorage && nextEventStorage) {
-      nextEventStorage.migrate(this._eventStorage, [this._eventStorageKey]);
+    if (eventPersistenceChanged && runtime.eventStorage && nextEventStorage) {
+      nextEventStorage.migrate(runtime.eventStorage, [runtime.eventStorageKey]);
     }
 
-    this._identityStorage = nextIdentityStorage;
+    runtime.identityStorage = nextIdentityStorage;
     this._sessionManager.setStorage(nextIdentityStorage);
     if (eventPersistenceChanged) {
-      const previousEventStorage = this._eventStorage;
-      this._eventStorage = nextEventStorage;
-      this._requireBatcher().updateConfig({
-        persistence: this._getBatcherPersistence(),
+      const previousEventStorage = runtime.eventStorage;
+      runtime.eventStorage = nextEventStorage;
+      this._batcher.updateConfig({
+        persistence: nextEventStorage && {
+          storage: nextEventStorage,
+          storageKey: runtime.eventStorageKey,
+        },
       });
       if (previousEventStorage && !nextEventStorage) {
-        previousEventStorage.removeItem(this._eventStorageKey);
+        previousEventStorage.removeItem(runtime.eventStorageKey);
       }
     }
     if (updates.eventPersistence !== undefined) {
@@ -553,11 +547,11 @@ export class Altertable {
         updates.trackingConsent === TrackingConsent.GRANTED
       ) {
         this._flushQueue();
-        this._requireBatcher().start();
+        this._batcher.start();
       } else if (updates.trackingConsent === TrackingConsent.DENIED) {
         this._queue.clear();
-        this._requireBatcher().clear();
-        this._requireBatcher().stop();
+        this._batcher.clear();
+        this._batcher.stop();
       }
     }
 
@@ -574,7 +568,7 @@ export class Altertable {
       updates.flushIntervalMs !== undefined ||
       updates.maxBatchSize !== undefined
     ) {
-      this._requireBatcher().updateConfig({
+      this._batcher.updateConfig({
         flushEventThreshold: this._config.flushEventThreshold,
         flushIntervalMs: this._config.flushIntervalMs,
         maxBatchSize: this._config.maxBatchSize,
@@ -670,18 +664,10 @@ export class Altertable {
     /** The user's unique identifier */ userId: DistinctId,
     /** User properties */ traits: UserTraits = {}
   ) {
-    if (
-      this._isInitialized &&
-      (this._rejectAltertableCall() || this._rejectIdentityCall())
-    ) {
+    if (this._isInitialized && this._rejectIdentityCall()) {
       return;
     }
-
-    try {
-      validateUserId(userId);
-    } catch (error) {
-      throw new Error(`[Altertable] ${toError(error).message}`);
-    }
+    validateUserId(userId);
 
     if (!this._isInitialized) {
       this._queue.enqueue({
@@ -692,23 +678,6 @@ export class Altertable {
       return;
     }
 
-    this._identify(userId, { ...traits });
-  }
-
-  private _rejectAltertableCall(): boolean {
-    if (!hasConfiguredAdapter(this._config.adapters)) {
-      return false;
-    }
-    this._logger.warnDev(
-      'Altertable track(), page(), identify(), alias(), updateTraits(), and reset() calls were ignored because an analytics adapter is configured.'
-    );
-    return true;
-  }
-
-  private _identify(userId: DistinctId, traits: UserTraits = {}) {
-    if (this._rejectAltertableCall() || this._rejectIdentityCall()) {
-      return;
-    }
     if (
       this._sessionManager.isIdentified() &&
       userId !== this._sessionManager.getDistinctId()
@@ -725,18 +694,44 @@ export class Altertable {
     }
 
     const context = this._getContext();
-    const payload: IdentifyPayload = {
+    this._sendIdentify({
       device_id: context.device_id,
       distinct_id: context.distinct_id,
-      traits,
+      traits: { ...traits },
       anonymous_id: context.anonymous_id,
-    };
+    });
+  }
+
+  private _sendIdentify(payload: IdentifyPayload & { session_id?: SessionId }) {
     this._processEvent('identify', payload);
 
     if (this._config.debug) {
       const trackingConsent = this._sessionManager.getTrackingConsent();
       this._logger.logIdentify(payload, { trackingConsent });
     }
+  }
+
+  private _rejectIdentityCall(): boolean {
+    if (this._rejectAltertableCall()) {
+      return true;
+    }
+    if (this._config.mode !== 'audience') {
+      return false;
+    }
+    this._logger.warnDev(
+      'Altertable identify(), alias(), and updateTraits() calls were ignored because audience measurement is configured.'
+    );
+    return true;
+  }
+
+  private _rejectAltertableCall(): boolean {
+    if (!hasConfiguredAdapter(this._config.adapters)) {
+      return false;
+    }
+    this._logger.warnDev(
+      'Altertable track(), page(), identify(), alias(), updateTraits(), and reset() calls were ignored because an analytics adapter is configured.'
+    );
+    return true;
   }
 
   /**
@@ -748,18 +743,10 @@ export class Altertable {
    * ```
    */
   alias(/** The new user ID */ newUserId: DistinctId) {
-    if (
-      this._isInitialized &&
-      (this._rejectAltertableCall() || this._rejectIdentityCall())
-    ) {
+    if (this._isInitialized && this._rejectIdentityCall()) {
       return;
     }
-
-    try {
-      validateUserId(newUserId);
-    } catch (error) {
-      throw new Error(`[Altertable] ${toError(error).message}`);
-    }
+    validateUserId(newUserId);
 
     if (!this._isInitialized) {
       this._queue.enqueue({
@@ -770,13 +757,6 @@ export class Altertable {
       return;
     }
 
-    this._alias(newUserId);
-  }
-
-  private _alias(newUserId: DistinctId) {
-    if (this._rejectAltertableCall() || this._rejectIdentityCall()) {
-      return;
-    }
     const context = this._getContext();
 
     const payload: AliasPayload = {
@@ -814,11 +794,7 @@ export class Altertable {
       return;
     }
 
-    this._updateTraits({ ...traits });
-  }
-
-  private _updateTraits(traits: UserTraits) {
-    if (this._rejectAltertableCall() || this._rejectIdentityCall()) {
+    if (this._rejectIdentityCall()) {
       return;
     }
     const context = this._getContext();
@@ -830,19 +806,13 @@ export class Altertable {
       return;
     }
 
-    const payload = {
+    this._sendIdentify({
       device_id: context.device_id,
       distinct_id: context.distinct_id,
-      traits,
+      traits: { ...traits },
       anonymous_id: context.anonymous_id,
       session_id: context.session_id,
-    };
-    this._processEvent('identify', payload);
-
-    if (this._config.debug) {
-      const trackingConsent = this._sessionManager.getTrackingConsent();
-      this._logger.logIdentify(payload, { trackingConsent });
-    }
+    });
   }
 
   /**
@@ -871,7 +841,7 @@ export class Altertable {
 
     // Clear queued commands to prevent cross-identity/session mixing
     this._queue.clear();
-    this._batcher?.clear();
+    this._runtime?.batcher.clear();
 
     if (!this._isInitialized) {
       return;
@@ -1022,16 +992,6 @@ export class Altertable {
     );
   }
 
-  private _rejectIdentityCall(): boolean {
-    if (this._config.mode !== 'audience') {
-      return false;
-    }
-    this._logger.warnDev(
-      'Altertable identify(), alias(), and updateTraits() calls were ignored because audience measurement is configured.'
-    );
-    return true;
-  }
-
   private _processAdapterTrack(
     payload: AdapterTrackPayload,
     source: SourceMetadata
@@ -1097,6 +1057,8 @@ export class Altertable {
    * this resolves without sending and keeps buffered events for a later online retry.
    * By default, drain buffered events and wait for outstanding non-timer sends.
    * Requests started by the periodic timer are not part of that wait.
+   * Rejects with the delivery error if a request still fails after its retries. Its
+   * events stay buffered for the next automatic attempt.
    *
    * Pass `drain: false` to send one snapshot, leaving requeued failures and new
    * events for a later trigger. Platforms with asynchronous preparation share
@@ -1112,15 +1074,15 @@ export class Altertable {
       this._isInitialized,
       'The client must be initialized with init() before calling flush().'
     );
-    invariant(this._batcher, 'Batcher is not available.');
+    const batcher = this._batcher;
     if (!this._platform.prepareDelivery) {
-      return this._batcher.flush(options);
+      return batcher.flush(options);
     }
     if (options?.drain === false) {
       return this._flushAutomatically(true);
     }
     const generation = this._generation;
-    return this._batcher.flush({
+    return batcher.flush({
       ...options,
       prepare: () => this._prepareDelivery(generation),
     });
@@ -1151,7 +1113,7 @@ export class Altertable {
   private _executeQueueItem(item: QueueItem) {
     if (item.type === 'event') {
       // Send pre-built payload directly (preserves original session context)
-      this._requireBatcher().add(item.eventType, item.payload);
+      this._bufferEvent(item.eventType, item.payload);
       return;
     }
     // Execute command (pre-init path)
@@ -1162,7 +1124,7 @@ export class Altertable {
     try {
       switch (cmd.method) {
         case 'identify':
-          this._identify(...cmd.args);
+          this.identify(...cmd.args);
           break;
         case 'track':
           this._track(cmd.args[0], cmd.args[1] ?? {}, cmd.runtimeContext);
@@ -1171,10 +1133,10 @@ export class Altertable {
           this._page(...cmd.args, cmd.runtimeContext);
           break;
         case 'alias':
-          this._alias(...cmd.args);
+          this.alias(...cmd.args);
           break;
         case 'updateTraits':
-          this._updateTraits(...cmd.args);
+          this.updateTraits(...cmd.args);
           break;
       }
     } catch (error) {
@@ -1189,7 +1151,7 @@ export class Altertable {
     this._autoCaptureOwner = undefined;
     this._lifecycleOwner = undefined;
     this._deliveryActive = false;
-    this._batcher?.retire();
+    this._runtime?.batcher.retire();
     const cleanups = [
       () => this._adapterSubscription?.dispose(),
       this._unsubscribeUrlChanges,
@@ -1226,17 +1188,12 @@ export class Altertable {
     return (
       this._deliveryActive &&
       (this._platform.isOnline?.() ?? true) &&
-      (!this._isInitialized ||
-        this.getTrackingConsent() === TrackingConsent.GRANTED)
+      this.getTrackingConsent() === TrackingConsent.GRANTED
     );
   }
 
   private async _prepareDelivery(generation: number): Promise<boolean> {
-    invariant(
-      typeof this._platform.prepareDelivery === 'function',
-      'Delivery preparation is not available.'
-    );
-    const ready = await this._platform.prepareDelivery();
+    const ready = await this._platform.prepareDelivery?.();
     return (
       ready !== false && generation === this._generation && this._canDeliver()
     );
@@ -1244,13 +1201,13 @@ export class Altertable {
 
   private _requestAutomaticFlush(scheduleNextSnapshot = false) {
     void this._flushAutomatically(scheduleNextSnapshot).catch(() => {
-      // The shared automatic task reports preparation errors once.
+      // Sends and the shared automatic task already report their own errors.
     });
   }
 
   private _flushAutomatically(scheduleNextSnapshot: boolean): Promise<void> {
     if (!this._canDeliver()) return Promise.resolve();
-    if (!this._platform.prepareDelivery) return this._requireBatcher().flush();
+    if (!this._platform.prepareDelivery) return this._batcher.flush();
     if (this._automaticFlushTask) {
       this._automaticFlushRequested ||= scheduleNextSnapshot;
       return this._automaticFlushTask;
@@ -1264,7 +1221,7 @@ export class Altertable {
         this._canDeliver()
       ) {
         this._automaticFlushRequested = false;
-        await this._requireBatcher().flush({
+        await this._batcher.flush({
           drain: false,
           prepare: () => this._prepareDelivery(generation),
           onSnapshot: () => {
@@ -1292,36 +1249,17 @@ export class Altertable {
   }
 
   private _flushUnload() {
-    this._requireBatcher().flushUnload((eventType, payloads) => {
-      const sendOnExit = this._platform.sendOnExit?.bind(this._platform);
-      if (sendOnExit) {
-        this._requester.sendUnload(`/${eventType}`, payloads, request =>
-          sendOnExit(request)
-        );
-      }
+    this._batcher.flushUnload((eventType, payloads) => {
+      this._requester.sendUnload(`/${eventType}`, payloads, request =>
+        this._platform.sendOnExit?.(request)
+      );
     });
   }
 
   private _selectEventStorage(eventPersistence: Persistence | false) {
-    if (eventPersistence === false) {
-      return undefined;
-    }
-    return selectEventStorage(eventPersistence, {
-      onFallback: message => this._logger.warn(message),
-      onError: error => this._notifyError(error),
-    });
-  }
-
-  private _getBatcherPersistence() {
-    if (!this._eventStorage) {
-      return undefined;
-    }
-    invariant(this._eventStorageKey, 'Event storage key is not available.');
-    return {
-      storage: this._eventStorage,
-      storageKey: this._eventStorageKey,
-      onFallback: (message: string) => this._logger.warn(message),
-    };
+    return eventPersistence === false
+      ? undefined
+      : selectEventStorage(eventPersistence, this._storageHandlers);
   }
 
   private _warnDeprecatedEnvironment(config: Partial<AltertableConfig>) {
@@ -1330,21 +1268,6 @@ export class Altertable {
         'The environment is determined by your API key. Remove the `environment` option.'
       );
     }
-  }
-
-  private _migrateLegacyStorage(storage: StorageApi, from: string, to: string) {
-    // Existing API-key data wins. Never combine identities or event queues.
-    const existing = storage.getItem(to);
-    const value = storage.getItem(from);
-    if (value === null) return to;
-    if (existing === null && !storage.setItem(to, value)) return from;
-    storage.removeItem(from);
-    if (storage.getItem(from) !== null) {
-      throw new Error(
-        'Failed to remove legacy analytics storage. Retry initialization after storage recovers.'
-      );
-    }
-    return to;
   }
 
   private _getContext(): AltertableContext {
@@ -1364,7 +1287,7 @@ export class Altertable {
 
     switch (trackingConsent) {
       case TrackingConsent.GRANTED:
-        this._requireBatcher().add(eventType, payload);
+        this._bufferEvent(eventType, payload);
         break;
       case TrackingConsent.PENDING:
       case TrackingConsent.DISMISSED:
@@ -1377,6 +1300,21 @@ export class Altertable {
       case TrackingConsent.DENIED:
         // Do nothing (don't collect or send data)
         break;
+    }
+  }
+
+  /** An event that cannot be serialized must not interrupt the app or other events. */
+  private _bufferEvent(eventType: EventType, payload: EventPayload) {
+    try {
+      this._batcher.add(eventType, payload);
+    } catch (error) {
+      const sourceError = toError(error);
+      this._notifyError(sourceError);
+      this._logger.error('Failed to queue event', {
+        error: sourceError,
+        eventType,
+        payload,
+      });
     }
   }
 

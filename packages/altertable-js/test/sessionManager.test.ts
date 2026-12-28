@@ -118,22 +118,6 @@ describe('SessionManager with tracking consent', () => {
       );
     });
 
-    it('should reset tracking consent to default when resetTrackingConsent is true', () => {
-      sessionManager.setTrackingConsent(TrackingConsent.GRANTED);
-      expect(sessionManager.getTrackingConsent()).toBe(TrackingConsent.GRANTED);
-
-      sessionManager.reset({ resetTrackingConsent: true });
-      expect(sessionManager.getTrackingConsent()).toBe(TrackingConsent.PENDING);
-    });
-
-    it('should not reset tracking consent when resetTrackingConsent is false', () => {
-      sessionManager.setTrackingConsent(TrackingConsent.GRANTED);
-      expect(sessionManager.getTrackingConsent()).toBe(TrackingConsent.GRANTED);
-
-      sessionManager.reset({ resetTrackingConsent: false });
-      expect(sessionManager.getTrackingConsent()).toBe(TrackingConsent.GRANTED);
-    });
-
     it('should persist tracking consent changes to storage', () => {
       sessionManager.setTrackingConsent(TrackingConsent.GRANTED);
       expect(sessionManager.getTrackingConsent()).toBe(TrackingConsent.GRANTED);
@@ -617,20 +601,11 @@ describe('SessionManager with tracking consent', () => {
       expect(sessionManager.getDeviceId()).toMatch(PREFIX_DEVICE_ID);
     });
 
-    it('should reset tracking consent when resetTrackingConsent is true', () => {
+    it('should preserve tracking consent', () => {
       sessionManager.setTrackingConsent(TrackingConsent.GRANTED);
       expect(sessionManager.getTrackingConsent()).toBe(TrackingConsent.GRANTED);
 
-      sessionManager.reset({ resetTrackingConsent: true });
-
-      expect(sessionManager.getTrackingConsent()).toBe(TrackingConsent.PENDING);
-    });
-
-    it('should preserve tracking consent when resetTrackingConsent is false', () => {
-      sessionManager.setTrackingConsent(TrackingConsent.GRANTED);
-      expect(sessionManager.getTrackingConsent()).toBe(TrackingConsent.GRANTED);
-
-      sessionManager.reset({ resetTrackingConsent: false });
+      sessionManager.reset();
 
       expect(sessionManager.getTrackingConsent()).toBe(TrackingConsent.GRANTED);
     });

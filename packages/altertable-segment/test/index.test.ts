@@ -328,6 +328,41 @@ describe('Altertable Segment Destination', () => {
       );
     });
 
+    describe('response status ranges', () => {
+      const event: SegmentTrackEvent = {
+        type: 'track',
+        event: 'Test Event',
+        messageId: 'msg-123',
+        timestamp: '2025-01-15T10:00:00.000Z',
+        userId: 'user-123',
+      };
+
+      it.each([200, 202, 204])('accepts a %i response', async status => {
+        mockFetch.mockResolvedValue({ status, text: async () => '' });
+
+        await expect(onTrack(event, defaultSettings)).resolves.toBeUndefined();
+      });
+
+      it.each([500, 503, 504])(
+        'skips a %i response when skip5xxErrors is enabled',
+        async status => {
+          mockFetch.mockResolvedValue({ status, text: async () => '' });
+
+          await expect(
+            onTrack(event, { ...defaultSettings, skip5xxErrors: true })
+          ).resolves.toBeUndefined();
+        }
+      );
+
+      it('retries a 429 response when skip5xxErrors is enabled', async () => {
+        mockFetch.mockResolvedValue({ status: 429, text: async () => '' });
+
+        await expect(
+          onTrack(event, { ...defaultSettings, skip5xxErrors: true })
+        ).rejects.toThrow(RetryError);
+      });
+    });
+
     it('should throw RetryError on 4xx rate limit errors', async () => {
       const event: SegmentTrackEvent = {
         type: 'track',
@@ -1020,6 +1055,28 @@ describe('Altertable Segment Destination', () => {
       await expect(onBatch(events, defaultSettings)).rejects.toThrow(
         'event type unknown is not supported'
       );
+    });
+
+    it('should send supported events before reporting an unsupported one', async () => {
+      mockFetch.mockResolvedValue({ status: 200 });
+      const base = {
+        messageId: 'msg-1',
+        timestamp: '2025-01-15T10:00:00.000Z',
+        userId: 'user-123',
+      };
+      const events: SegmentAnyEvent[] = [
+        { ...base, type: 'group', groupId: 'group-456', traits: {} },
+        { ...base, type: 'track', event: 'Checkout', properties: {} },
+      ];
+
+      await expect(onBatch(events, defaultSettings)).rejects.toThrow(
+        EventNotSupported
+      );
+      expect(mockFetch).toHaveBeenCalledOnce();
+      const payloads = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(payloads).toEqual([
+        expect.objectContaining({ event: 'Checkout' }),
+      ]);
     });
 
     it('should handle empty batch', async () => {

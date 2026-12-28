@@ -182,7 +182,8 @@ await client.dispose(); // Stop listeners/timers and persist remaining events.
 
 Keep one active client per API key and storage backend. Dispose it
 before creating a replacement. Storage failures reach `onError` and reject awaited
-operations; a later flush retries pending writes. Native storage and subscription
+operations; a later flush retries pending writes. `flush()` also rejects when
+delivery fails after its retries; the events stay queued. Native storage and subscription
 failures also produce a console warning, deduplicated for each client.
 
 ## Runtime integration

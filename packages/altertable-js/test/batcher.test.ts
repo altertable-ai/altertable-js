@@ -598,8 +598,8 @@ describe('createBatcher', () => {
       persistence: {
         storage,
         storageKey: 'pending-events',
-        onFallback,
       },
+      onFallback,
       send: vi.fn().mockResolvedValue(undefined),
     });
 
@@ -656,8 +656,8 @@ describe('createBatcher', () => {
         storage,
         storageKey: 'pending-events',
         maxEventCount: 2,
-        onFallback,
       },
+      onFallback,
       send: vi.fn().mockResolvedValue(undefined),
     });
 
@@ -670,7 +670,7 @@ describe('createBatcher', () => {
     expect(persisted).toContain('middle');
     expect(persisted).toContain('newest');
     expect(onFallback).toHaveBeenCalledWith(
-      'Persisted event buffer is full (2 events). Dropping the oldest buffered event.'
+      'Event buffer is full (2 events). Dropping the oldest buffered event.'
     );
   });
 
@@ -859,8 +859,8 @@ describe('createBatcher', () => {
         storage,
         storageKey: 'pending-events',
         maxEventCount: 2,
-        onFallback,
       },
+      onFallback,
       send,
     });
 
@@ -871,7 +871,6 @@ describe('createBatcher', () => {
         storage,
         storageKey: 'pending-events',
         maxEventCount: 1,
-        onFallback,
       },
     });
 
@@ -892,8 +891,8 @@ describe('createBatcher', () => {
         storage,
         storageKey: 'pending-events',
         maxBytes: 10,
-        onFallback,
       },
+      onFallback,
       send: vi.fn().mockResolvedValue(undefined),
     });
 
@@ -920,8 +919,8 @@ describe('createBatcher', () => {
       persistence: {
         storage,
         storageKey: 'pending-events',
-        onFallback,
       },
+      onFallback,
       send: vi.fn().mockResolvedValue(undefined),
     });
 
@@ -1156,18 +1155,96 @@ describe('createBatcher', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it('throws when flush cannot drain a permanently failing sender', async () => {
+  it('rejects an event that cannot be serialized without affecting others', async () => {
+    const send = vi.fn().mockResolvedValue(undefined);
     const batcher = createBatcher({
       flushEventThreshold: 20,
       flushIntervalMs: 60_000,
       maxBatchSize: 50,
-      send: vi.fn().mockRejectedValue(new Error('fail')),
+      send,
+    });
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+
+    expect(() =>
+      batcher.add('track', {
+        ...createTrackPayload('circular'),
+        properties: circular,
+      })
+    ).toThrow(TypeError);
+    batcher.add('track', createTrackPayload('valid'));
+    await batcher.flush();
+
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      'track',
+      [expect.objectContaining({ timestamp: 'valid' })],
+      expect.anything()
+    );
+  });
+
+  it('bounds the buffer without persistence', async () => {
+    let online = false;
+    const send = vi.fn().mockResolvedValue(undefined);
+    const onFallback = vi.fn();
+    const batcher = createBatcher({
+      flushEventThreshold: 20,
+      flushIntervalMs: 60_000,
+      maxBatchSize: 2_000,
+      isOnline: () => online,
+      onFallback,
+      send,
     });
 
-    batcher.add('track', createTrackPayload('never-drains'));
+    for (let index = 0; index < 1_001; index += 1) {
+      batcher.add('track', createTrackPayload(`event-${index}`));
+    }
+    online = true;
+    await batcher.flush();
 
-    await expect(batcher.flush()).rejects.toThrow(
-      'Batcher flush exceeded 100 drain iterations'
+    const [, payloads] = send.mock.calls[0];
+    expect(payloads).toHaveLength(1_000);
+    expect(payloads[0].timestamp).toBe('event-1');
+    expect(onFallback).toHaveBeenCalledExactlyOnceWith(
+      'Event buffer is full (1000 events). Dropping the oldest buffered event.'
     );
+  });
+
+  it('rejects with the delivery error after one failed round and keeps the events', async () => {
+    const error = new Error('fail');
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue(undefined);
+    const batcher = createBatcher({
+      flushEventThreshold: 20,
+      flushIntervalMs: 60_000,
+      maxBatchSize: 1,
+      send,
+    });
+    batcher.add('track', createTrackPayload('first'));
+    batcher.add('track', createTrackPayload('second'));
+
+    await expect(batcher.flush()).rejects.toBe(error);
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await batcher.flush();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenLastCalledWith(
+      'track',
+      [expect.objectContaining({ timestamp: 'first' })],
+      expect.anything()
+    );
+  });
+
+  it('stops draining when every round brings new events', async () => {
+    const batcher = createBatcher({
+      flushEventThreshold: 20,
+      flushIntervalMs: 60_000,
+      maxBatchSize: 50,
+      send: async () => batcher.add('track', createTrackPayload('again')),
+    });
+    batcher.add('track', createTrackPayload('first'));
+
+    await expect(batcher.flush()).rejects.toThrow('new events kept arriving');
   });
 });

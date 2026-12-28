@@ -196,8 +196,11 @@ export async function createAltertable(
     }
 
     deliveryReady = true;
-    await core.flush();
-    await storage.flush();
+    try {
+      await core.flush();
+    } finally {
+      await storage.flush();
+    }
   }
 
   try {
@@ -271,7 +274,10 @@ export async function createAltertable(
         flushInBackground();
       }
     },
-    /** Persist, drain deliverable events, and persist the result. Offline events remain queued. */
+    /**
+     * Persist, drain deliverable events, and persist the result. Offline events remain queued.
+     * Rejects when delivery fails; those events remain queued too.
+     */
     flush,
     /** Wait for identity, consent, and event writes without making network requests. */
     flushPersistence() {

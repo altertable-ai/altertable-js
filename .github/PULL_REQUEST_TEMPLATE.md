@@ -9,5 +9,5 @@
 ## Checklist
 
 - [ ] Tests added or updated
-- [ ] `CHANGELOG.md` updated (skip for docs/CI-only changes)
-- [ ] Breaking change noted in commit footer (`BREAKING CHANGE: …`) and changelog
+- [ ] Title follows Conventional Commits; release-please writes the changelog from it
+- [ ] Breaking change noted in commit footer (`BREAKING CHANGE: …`)

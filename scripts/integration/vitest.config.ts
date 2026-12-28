@@ -1,8 +1,4 @@
-/**
- * Integration tests import built core and React Native packages. Build both first
- * locally with `bun run --filter @altertable/altertable-js --filter @altertable/altertable-react-native build`.
- * CI runs the same build before `test:integration`.
- */
+/** Integration tests import the built core and React Native packages. */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 

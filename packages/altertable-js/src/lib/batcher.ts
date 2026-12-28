@@ -24,8 +24,9 @@ export type BatcherConfig = {
     maxEventCount?: number;
     maxBytes?: number;
     ttlMs?: number;
-    onFallback?: (message: string) => void;
   };
+  /** Report buffered events that were dropped or could not be persisted. */
+  onFallback?: (message: string) => void;
   isOnline?: () => boolean;
 };
 
@@ -36,41 +37,38 @@ type BatcherConfigurableKeys =
   | 'persistence'
   | 'isOnline';
 
-type ResolvedBatcherPersistence = {
-  storage: StorageApi;
-  storageKey: string;
-  maxEventCount: number;
-  maxBytes: number;
-  ttlMs: number;
-  onFallback?: (message: string) => void;
-};
+type ResolvedBatcherPersistence = Required<
+  NonNullable<BatcherConfig['persistence']>
+>;
 
 /** Configuration after defaults are applied. */
-type ResolvedBatcherConfig = {
-  flushEventThreshold: number;
-  flushIntervalMs: number;
-  maxBatchSize: number;
-  send: BatcherSendFn;
-  requestFlush?: (trigger: FlushTrigger) => void;
+type ResolvedBatcherConfig = Omit<BatcherConfig, 'persistence' | 'isOnline'> & {
   persistence?: ResolvedBatcherPersistence;
   isOnline: () => boolean;
 };
 
-type BufferedEventRef = {
+/** One buffered occurrence. The same payload object can be buffered twice. */
+type BufferedEvent = {
   eventType: EventType;
   payload: EventPayload;
+  /** The payload as captured, so persisting the buffer never serializes it again. */
+  json: string;
   unloadDispatched: boolean;
 };
 
-type BufferState = {
-  buffers: Map<EventType, EventPayload[]>;
-  order: BufferedEventRef[];
-};
+/** A send that rejected. Its events are buffered again. */
+type DeliveryFailure = { error: unknown };
 
 export type BatcherApi = {
-  /** Add one payload to the in-memory buffer and persist the updated buffer if configured. */
+  /**
+   * Add one payload to the in-memory buffer and persist the updated buffer if configured.
+   * Throws without buffering a payload that cannot be serialized.
+   */
   add(eventType: EventType, payload: EventPayload): void;
-  /** Send buffered payloads now when online; resolves without sending while offline. */
+  /**
+   * Send buffered payloads now when online; resolves without sending while offline.
+   * Draining rejects with the delivery error after one round with a failed send.
+   */
   flush(options?: {
     drain?: boolean;
     prepare?: () => Promise<boolean>;
@@ -97,11 +95,11 @@ export type BatcherApi = {
 
 const EVENT_TYPES: EventType[] = ['track', 'identify', 'alias'];
 const PERSISTED_BATCHER_VERSION = 1;
-const DEFAULT_MAX_PERSISTED_EVENT_COUNT = 1_000;
+const DEFAULT_MAX_BUFFERED_EVENT_COUNT = 1_000;
 const DEFAULT_MAX_PERSISTED_BYTES = 512 * 1_024;
 const DEFAULT_PERSISTED_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 
-/** Guard against pathological send() that never settles. */
+/** Settle a flush even when every round of sends brings new events. */
 const FLUSH_MAX_DRAIN_ITERATIONS = 100;
 
 function resolveBatcherPersistence(
@@ -116,18 +114,16 @@ function resolveBatcherPersistence(
     storageKey: persistence.storageKey,
     maxEventCount: Math.max(
       1,
-      persistence.maxEventCount ?? DEFAULT_MAX_PERSISTED_EVENT_COUNT
+      persistence.maxEventCount ?? DEFAULT_MAX_BUFFERED_EVENT_COUNT
     ),
     maxBytes: Math.max(1, persistence.maxBytes ?? DEFAULT_MAX_PERSISTED_BYTES),
     ttlMs: Math.max(1, persistence.ttlMs ?? DEFAULT_PERSISTED_TTL_MS),
-    onFallback: persistence.onFallback,
   };
 }
 
 function resolveBatcherConfig(config: BatcherConfig): ResolvedBatcherConfig {
   return {
-    send: config.send,
-    requestFlush: config.requestFlush,
+    ...config,
     flushEventThreshold: Math.max(1, config.flushEventThreshold),
     flushIntervalMs: Math.max(1, config.flushIntervalMs),
     maxBatchSize: Math.max(1, config.maxBatchSize),
@@ -136,52 +132,29 @@ function resolveBatcherConfig(config: BatcherConfig): ResolvedBatcherConfig {
   };
 }
 
-function createEmptyBuffers(): Map<EventType, EventPayload[]> {
-  return new Map([
-    ['track', []],
-    ['identify', []],
-    ['alias', []],
-  ]);
-}
-
-function createEmptyChunkBuffers(): Map<EventType, EventPayload[][]> {
-  return new Map([
-    ['track', []],
-    ['identify', []],
-    ['alias', []],
-  ]);
-}
-
 function isEventType(value: unknown): value is EventType {
   return EVENT_TYPES.includes(value as EventType);
 }
 
-function createBufferOrder(
-  buffers: Map<EventType, EventPayload[]>
-): BufferedEventRef[] {
-  const order: BufferedEventRef[] = [];
-
-  for (const eventType of EVENT_TYPES) {
-    for (const payload of buffers.get(eventType) ?? []) {
-      order.push({ eventType, payload, unloadDispatched: false });
-    }
-  }
-
-  return order;
+function createBufferedEvent(
+  eventType: EventType,
+  payload: EventPayload
+): BufferedEvent {
+  return {
+    eventType,
+    payload,
+    json: JSON.stringify(payload),
+    unloadDispatched: false,
+  };
 }
 
-function readPersistedState(
-  persistence: ResolvedBatcherPersistence | undefined
-): BufferState {
-  if (!persistence) {
-    const buffers = createEmptyBuffers();
-    return { buffers, order: [] };
-  }
-
-  const storedValue = persistence.storage.getItem(persistence.storageKey);
-  if (!storedValue) {
-    const buffers = createEmptyBuffers();
-    return { buffers, order: [] };
+function readPersistedEvents({
+  persistence,
+  onFallback,
+}: ResolvedBatcherConfig): BufferedEvent[] {
+  const storedValue = persistence?.storage.getItem(persistence.storageKey);
+  if (!persistence || !storedValue) {
+    return [];
   }
 
   try {
@@ -195,143 +168,89 @@ function readPersistedState(
       parsed.expiresAt <= Date.now()
     ) {
       persistence.storage.removeItem(persistence.storageKey);
-      const buffers = createEmptyBuffers();
-      return { buffers, order: [] };
+      return [];
     }
 
-    const persistedBuffers = parsed.buffers ?? {};
-    const buffers = createEmptyBuffers();
+    // Take each payload out as it is placed, so a repeated reference is ignored
+    // and payloads missing from `order` are left to append at the end.
+    const unplaced = new Map(
+      EVENT_TYPES.map(eventType => {
+        const items = parsed.buffers?.[eventType];
+        return [
+          eventType,
+          new Map(Array.isArray(items) ? items.entries() : []),
+        ] as const;
+      })
+    );
+    const events: BufferedEvent[] = [];
 
-    for (const eventType of EVENT_TYPES) {
-      const items = persistedBuffers[eventType];
-      if (Array.isArray(items)) {
-        buffers.set(eventType, items);
-      }
-    }
-
-    if (!Array.isArray(parsed.order)) {
-      return { buffers, order: createBufferOrder(buffers) };
-    }
-
-    const seen = new Set<string>();
-    const order: BufferedEventRef[] = [];
-    for (const item of parsed.order) {
-      if (
-        !isEventType(item.eventType) ||
-        typeof item.index !== 'number' ||
-        !Number.isInteger(item.index)
-      ) {
+    for (const { eventType, index } of Array.isArray(parsed.order)
+      ? parsed.order
+      : []) {
+      if (!isEventType(eventType) || typeof index !== 'number') {
         continue;
       }
-
-      const orderKey = `${item.eventType}:${item.index}`;
-      if (seen.has(orderKey)) {
-        continue;
+      const payload = unplaced.get(eventType)?.get(index);
+      if (payload) {
+        unplaced.get(eventType)?.delete(index);
+        events.push(createBufferedEvent(eventType, payload));
       }
-
-      const items = buffers.get(item.eventType) ?? [];
-      const payload = items[item.index];
-      if (!payload) {
-        continue;
-      }
-
-      seen.add(orderKey);
-      order.push({
-        eventType: item.eventType,
-        payload,
-        unloadDispatched: false,
-      });
     }
-
-    for (const eventType of EVENT_TYPES) {
-      const items = buffers.get(eventType) ?? [];
-      for (let index = 0; index < items.length; index += 1) {
-        if (!seen.has(`${eventType}:${index}`)) {
-          order.push({
-            eventType,
-            payload: items[index],
-            unloadDispatched: false,
-          });
+    for (const [eventType, payloads] of unplaced) {
+      for (const payload of payloads.values()) {
+        if (payload) {
+          events.push(createBufferedEvent(eventType, payload));
         }
       }
     }
 
-    return { buffers, order };
+    return events;
   } catch {
     persistence.storage.removeItem(persistence.storageKey);
-    persistence.onFallback?.(
-      'Persisted event buffer was unreadable and has been cleared.'
-    );
-    const buffers = createEmptyBuffers();
-    return { buffers, order: [] };
-  }
-}
-
-function serializeBuffers(
-  buffers: Map<EventType, EventPayload[]>,
-  order: BufferedEventRef[],
-  ttlMs: number
-): string {
-  const nextIndexByEventType = new Map<EventType, number>();
-
-  return JSON.stringify({
-    version: PERSISTED_BATCHER_VERSION,
-    expiresAt: Date.now() + ttlMs,
-    order: order
-      .map(({ eventType, payload }) => {
-        // Match the next occurrence so repeated object references stay distinct.
-        const index = (buffers.get(eventType) ?? []).indexOf(
-          payload,
-          nextIndexByEventType.get(eventType) ?? 0
-        );
-        if (index === -1) {
-          return undefined;
-        }
-        nextIndexByEventType.set(eventType, index + 1);
-        return { eventType, index };
-      })
-      .filter(
-        (item): item is { eventType: EventType; index: number } =>
-          item !== undefined
-      ),
-    buffers: {
-      track: buffers.get('track') ?? [],
-      identify: buffers.get('identify') ?? [],
-      alias: buffers.get('alias') ?? [],
-    },
-  });
-}
-
-function totalBufferedCount(buffers: Map<EventType, EventPayload[]>): number {
-  let total = 0;
-  for (const items of buffers.values()) {
-    total += items.length;
-  }
-  return total;
-}
-
-function totalInFlightCount(
-  chunksByType: Map<EventType, EventPayload[][]>
-): number {
-  let total = 0;
-  for (const chunks of chunksByType.values()) {
-    for (const chunk of chunks) {
-      total += chunk.length;
-    }
-  }
-  return total;
-}
-
-function chunkArray<T>(items: T[], chunkSize: number): T[][] {
-  if (items.length === 0) {
+    onFallback?.('Persisted event buffer was unreadable and has been cleared.');
     return [];
   }
-  const safeChunkSize = Math.max(1, chunkSize);
-  const chunks: T[][] = [];
-  for (let index = 0; index < items.length; index += safeChunkSize) {
-    chunks.push(items.slice(index, index + safeChunkSize));
-  }
-  return chunks;
+}
+
+/** Keep this format stable: other SDK versions read the same storage key. */
+function serializeEvents(events: BufferedEvent[], ttlMs: number): string {
+  const buffers: Record<EventType, string[]> = {
+    track: [],
+    identify: [],
+    alias: [],
+  };
+  const order = events.map(({ eventType, json }) => ({
+    eventType,
+    index: buffers[eventType].push(json) - 1,
+  }));
+  const header = JSON.stringify({
+    version: PERSISTED_BATCHER_VERSION,
+    expiresAt: Date.now() + ttlMs,
+    order,
+  });
+  const lists = EVENT_TYPES.map(
+    eventType => `"${eventType}":[${buffers[eventType].join(',')}]`
+  );
+
+  return `${header.slice(0, -1)},"buffers":{${lists.join(',')}}}`;
+}
+
+/** Split events into requests: one endpoint each, at most `maxBatchSize` payloads. */
+function chunkByEndpoint(
+  events: readonly BufferedEvent[],
+  maxBatchSize: number
+): Array<{ eventType: EventType; events: BufferedEvent[] }> {
+  return EVENT_TYPES.flatMap(eventType => {
+    const matching = events.filter(event => event.eventType === eventType);
+    const chunks: Array<{ eventType: EventType; events: BufferedEvent[] }> = [];
+    for (let index = 0; index < matching.length; index += maxBatchSize) {
+      chunks.push({
+        eventType,
+        events: matching.slice(index, index + maxBatchSize),
+      });
+    }
+    return chunks;
+  });
 }
 
 /**
@@ -344,253 +263,122 @@ function chunkArray<T>(items: T[], chunkSize: number): T[][] {
  */
 export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
   let config = resolveBatcherConfig(initialConfig);
-  const initialState = readPersistedState(config.persistence);
-  let buffers = initialState.buffers;
-  let bufferOrder = initialState.order;
-  let inFlightChunks = createEmptyChunkBuffers();
-  let inFlightOrder: BufferedEventRef[] = [];
+  /** Events waiting for delivery, oldest first. */
+  let buffered = readPersistedEvents(config);
+  /** Events in unsettled requests. They stay persisted until delivery succeeds. */
+  let inFlight: BufferedEvent[] = [];
   let intervalId: ReturnType<typeof setInterval> | undefined;
   let retired = false;
   let deliveryController = new AbortController();
   /** Clear and retirement revoke the generation so stale failures cannot requeue. */
   let deliveryGeneration = 0;
-  let unloadFlushVersion = 0;
-  let lastUnloadFlushVersion: number | undefined;
   /** Explicit flushes wait for manual and threshold sends, but not periodic sends. */
-  const pendingDrainSends = new Set<Promise<void>>();
+  const pendingDrainSends = new Set<Promise<unknown>>();
 
-  function getPersistableState(): BufferState {
-    const persistableBuffers = createEmptyBuffers();
-
-    for (const eventType of EVENT_TYPES) {
-      const items: EventPayload[] = [];
-      for (const chunk of inFlightChunks.get(eventType) ?? []) {
-        items.push(...chunk);
-      }
-      items.push(...(buffers.get(eventType) ?? []));
-      persistableBuffers.set(eventType, items);
-    }
-
-    return {
-      buffers: persistableBuffers,
-      order: [...inFlightOrder, ...bufferOrder],
-    };
-  }
-
-  function markUnloadDirty(): void {
-    unloadFlushVersion += 1;
-  }
-
-  function dropOldestBufferedEvent(reason: string): boolean {
-    while (bufferOrder.length > 0) {
-      const { eventType, payload } = bufferOrder.shift()!;
-      const items = buffers.get(eventType) ?? [];
-      const index = items.indexOf(payload);
-      if (index !== -1) {
-        items.splice(index, 1);
-        buffers.set(eventType, items);
-        markUnloadDirty();
-        config.persistence?.onFallback?.(reason);
-        return true;
-      }
-    }
-
-    for (const eventType of EVENT_TYPES) {
-      const items = buffers.get(eventType) ?? [];
-      const payload = items.shift();
-      if (payload) {
-        buffers.set(eventType, items);
-        markUnloadDirty();
-        config.persistence?.onFallback?.(reason);
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  function serializePersistableBuffersWithinLimits(): string {
-    const { maxEventCount, maxBytes, ttlMs } = config.persistence!;
-
-    while (
-      totalBufferedCount(buffers) + totalInFlightCount(inFlightChunks) >
-      maxEventCount
-    ) {
-      if (
-        !dropOldestBufferedEvent(
-          `Persisted event buffer is full (${maxEventCount} events). Dropping the oldest buffered event.`
-        )
-      ) {
-        break;
-      }
-    }
-
-    let persistableState = getPersistableState();
-    let serialized = serializeBuffers(
-      persistableState.buffers,
-      persistableState.order,
-      ttlMs
+  /** Only waiting events can be dropped; in-flight events stay until they settle. */
+  function limitBufferedCount(): void {
+    const maxEventCount =
+      config.persistence?.maxEventCount ??
+      Math.max(DEFAULT_MAX_BUFFERED_EVENT_COUNT, config.flushEventThreshold);
+    const excess = Math.min(
+      buffered.length,
+      buffered.length + inFlight.length - maxEventCount
     );
-    while (
-      serialized.length > maxBytes &&
-      dropOldestBufferedEvent(
-        `Persisted event buffer exceeds ${maxBytes} bytes. Dropping the oldest buffered event.`
-      )
-    ) {
-      persistableState = getPersistableState();
-      serialized = serializeBuffers(
-        persistableState.buffers,
-        persistableState.order,
-        ttlMs
+    for (let dropped = 0; dropped < excess; dropped += 1) {
+      buffered.shift();
+      config.onFallback?.(
+        `Event buffer is full (${maxEventCount} events). Dropping the oldest buffered event.`
       );
     }
-
-    return serialized;
   }
 
   function persistBuffers(): void {
-    if (retired || !config.persistence) {
-      return;
+    if (retired) return;
+    limitBufferedCount();
+    if (!config.persistence) return;
+    const { storage, storageKey, maxBytes, ttlMs } = config.persistence;
+
+    let serialized = serializeEvents([...inFlight, ...buffered], ttlMs);
+    while (buffered.length > 0 && serialized.length > maxBytes) {
+      buffered.shift();
+      config.onFallback?.(
+        `Persisted event buffer exceeds ${maxBytes} bytes. Dropping the oldest buffered event.`
+      );
+      serialized = serializeEvents([...inFlight, ...buffered], ttlMs);
     }
 
-    if (
-      totalBufferedCount(buffers) === 0 &&
-      totalInFlightCount(inFlightChunks) === 0
-    ) {
-      config.persistence.storage.removeItem(config.persistence.storageKey);
-      return;
-    }
-
-    const serialized = serializePersistableBuffersWithinLimits();
-    if (
-      totalBufferedCount(buffers) === 0 &&
-      totalInFlightCount(inFlightChunks) === 0
-    ) {
-      config.persistence.storage.removeItem(config.persistence.storageKey);
-      return;
-    }
-
-    const didPersist = config.persistence.storage.setItem(
-      config.persistence.storageKey,
-      serialized
-    );
-    if (didPersist === false) {
-      config.persistence?.onFallback?.(
+    if (buffered.length + inFlight.length === 0) {
+      storage.removeItem(storageKey);
+    } else if (storage.setItem(storageKey, serialized) === false) {
+      config.onFallback?.(
         'Unable to persist event buffer. Offline delivery will continue in memory only.'
       );
     }
   }
 
-  function prependToBuffer(
-    eventType: EventType,
-    items: EventPayload[],
-    refs: BufferedEventRef[]
-  ): void {
-    const existing = buffers.get(eventType) ?? [];
-    buffers.set(eventType, [...items, ...existing]);
-    bufferOrder = [...refs, ...bufferOrder];
-    markUnloadDirty();
-  }
-
-  function addInFlightChunk(eventType: EventType, chunk: EventPayload[]): void {
-    const chunks = inFlightChunks.get(eventType) ?? [];
-    chunks.push(chunk);
-    inFlightChunks.set(eventType, chunks);
-  }
-
-  function removeInFlightChunk(
-    eventType: EventType,
-    chunk: EventPayload[],
-    refs: BufferedEventRef[]
-  ): void {
-    const chunks = inFlightChunks.get(eventType) ?? [];
-    const index = chunks.indexOf(chunk);
-    if (index !== -1) {
-      chunks.splice(index, 1);
-      inFlightChunks.set(eventType, chunks);
-    }
-
-    for (const ref of refs) {
-      const orderIndex = inFlightOrder.indexOf(ref);
-      if (orderIndex !== -1) {
-        inFlightOrder.splice(orderIndex, 1);
-      }
-    }
-  }
-
-  function trackDrainableSend(
-    chunkPromise: Promise<void>,
-    trigger: FlushTrigger
-  ): void {
-    if (trigger === 'interval') return;
-    pendingDrainSends.add(chunkPromise);
-    const release = () => {
-      pendingDrainSends.delete(chunkPromise);
-    };
-    void chunkPromise.then(release, release);
-  }
-
   /**
    * Move selected occurrences into flight, leaving later arrivals buffered.
-   * Settle when every chunk in the selected snapshot finishes.
+   * Settle when every chunk in the selected snapshot finishes, with the first failure.
    */
   function dispatchFlushFromBuffer(
     trigger: FlushTrigger,
-    selectedRefs: readonly BufferedEventRef[] = bufferOrder
-  ): Promise<void> {
-    if (retired || !config.isOnline()) return Promise.resolve();
+    selected: readonly BufferedEvent[] = buffered
+  ): Promise<DeliveryFailure | undefined> {
+    if (retired || !config.isOnline()) return Promise.resolve(undefined);
 
-    const selected = new Set(selectedRefs);
-    const snapshotByType = new Map<EventType, BufferedEventRef[]>(
-      EVENT_TYPES.map((eventType): [EventType, BufferedEventRef[]] => [
-        eventType,
-        [],
-      ])
-    );
-    const remaining = createEmptyBuffers();
-    const snapshotOrder: BufferedEventRef[] = [];
-    const remainingOrder: BufferedEventRef[] = [];
-    for (const ref of bufferOrder) {
-      if (selected.has(ref)) {
-        snapshotByType.get(ref.eventType)!.push(ref);
-        snapshotOrder.push(ref);
-      } else {
-        remaining.get(ref.eventType)!.push(ref.payload);
-        remainingOrder.push(ref);
-      }
-    }
-    if (snapshotOrder.length === 0) return Promise.resolve();
+    const selectedEvents = new Set(selected);
+    const snapshot = buffered.filter(event => selectedEvents.has(event));
+    if (snapshot.length === 0) return Promise.resolve(undefined);
 
     const dispatchGeneration = deliveryGeneration;
     const signal = deliveryController.signal;
-    buffers = remaining;
-    bufferOrder = remainingOrder;
-    inFlightOrder.push(...snapshotOrder);
+    buffered = buffered.filter(event => !selectedEvents.has(event));
+    inFlight.push(...snapshot);
 
-    const sendPromises: Promise<void>[] = [];
-    for (const [eventType, refs] of snapshotByType) {
-      for (const chunkRefs of chunkArray(refs, config.maxBatchSize)) {
-        const chunk = chunkRefs.map(ref => ref.payload);
-        addInFlightChunk(eventType, chunk);
+    const sendPromises = chunkByEndpoint(snapshot, config.maxBatchSize).map(
+      ({ eventType, events }) => {
+        const settle = (failure?: DeliveryFailure) => {
+          const settled = new Set(events);
+          inFlight = inFlight.filter(event => !settled.has(event));
+          const requeue = failure && dispatchGeneration === deliveryGeneration;
+          if (requeue) buffered = [...events, ...buffered];
+          persistBuffers();
+          return requeue ? failure : undefined;
+        };
         const chunkPromise = config
-          .send(eventType, chunk, signal)
-          .then(
-            () => removeInFlightChunk(eventType, chunk, chunkRefs),
-            () => {
-              removeInFlightChunk(eventType, chunk, chunkRefs);
-              if (dispatchGeneration === deliveryGeneration) {
-                prependToBuffer(eventType, chunk, chunkRefs);
-              }
-              return;
-            }
+          .send(
+            eventType,
+            events.map(event => event.payload),
+            signal
           )
-          .then(() => persistBuffers());
-        trackDrainableSend(chunkPromise, trigger);
-        sendPromises.push(chunkPromise);
+          .then(
+            () => settle(),
+            (error: unknown) => settle({ error })
+          );
+        if (trigger !== 'interval') {
+          pendingDrainSends.add(chunkPromise);
+          void chunkPromise.finally(() =>
+            pendingDrainSends.delete(chunkPromise)
+          );
+        }
+        return chunkPromise;
       }
-    }
+    );
     persistBuffers();
-    return Promise.all(sendPromises).then((): void => undefined);
+    return Promise.all(sendPromises).then(failures =>
+      failures.find(failure => failure !== undefined)
+    );
+  }
+
+  function startInterval() {
+    intervalId = setInterval(() => {
+      requestFlush('interval');
+    }, config.flushIntervalMs);
+  }
+
+  function stopInterval() {
+    clearInterval(intervalId);
+    intervalId = undefined;
   }
 
   function requestFlush(trigger: FlushTrigger) {
@@ -601,23 +389,20 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
     }
   }
 
-  function flushSnapshot(
-    trigger: FlushTrigger,
+  /** Resolves with false when nothing could be sent. */
+  async function flushSnapshot(
     prepare?: () => Promise<boolean>,
     onSnapshot?: () => void
-  ): Promise<boolean> {
-    if (retired || !config.isOnline()) return Promise.resolve(false);
+  ): Promise<DeliveryFailure | undefined | false> {
+    if (retired || !config.isOnline()) return false;
     const generation = deliveryGeneration;
-    // Keep these refs buffered and persisted while preparing. Later arrivals
+    // Keep these events buffered and persisted while preparing. Later arrivals
     // belong to another snapshot, even if they arrive in a promise continuation.
-    const selected = [...bufferOrder];
+    const selected = [...buffered];
     onSnapshot?.();
-    const dispatch = () =>
-      dispatchFlushFromBuffer(trigger, selected).then(() => true);
-    if (!prepare) return dispatch();
-    return prepare().then(ready =>
-      ready && generation === deliveryGeneration ? dispatch() : false
-    );
+    if (prepare && !(await prepare())) return false;
+    if (generation !== deliveryGeneration) return false;
+    return dispatchFlushFromBuffer('manual', selected);
   }
 
   async function flushUntilDrained(
@@ -632,31 +417,30 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
       iteration < FLUSH_MAX_DRAIN_ITERATIONS;
       iteration += 1
     ) {
+      // A failure here is an earlier send's: its events are part of the next snapshot.
       await Promise.all(pendingDrainSends);
-      if (!(await flushSnapshot('manual', prepare))) return;
+      const failure = await flushSnapshot(prepare);
+      if (failure === false) return;
+      if (failure) throw failure.error;
       if (retired || !config.isOnline()) {
         return;
       }
-      if (totalBufferedCount(buffers) === 0 && pendingDrainSends.size === 0) {
+      if (buffered.length === 0 && pendingDrainSends.size === 0) {
         return;
       }
     }
     invariant(
       false,
-      `Batcher flush exceeded ${FLUSH_MAX_DRAIN_ITERATIONS} drain iterations; ensure send() always settles.`
+      `Batcher flush exceeded ${FLUSH_MAX_DRAIN_ITERATIONS} drain iterations because new events kept arriving.`
     );
   }
 
   return {
     add(eventType: EventType, payload: EventPayload): void {
       if (retired) return;
-      const list = buffers.get(eventType) ?? [];
-      list.push(payload);
-      buffers.set(eventType, list);
-      bufferOrder.push({ eventType, payload, unloadDispatched: false });
-      markUnloadDirty();
+      buffered.push(createBufferedEvent(eventType, payload));
       persistBuffers();
-      if (totalBufferedCount(buffers) >= config.flushEventThreshold) {
+      if (buffered.length >= config.flushEventThreshold) {
         requestFlush('threshold');
       }
     },
@@ -664,20 +448,15 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
     flush({ drain = true, prepare, onSnapshot } = {}): Promise<void> {
       return drain
         ? flushUntilDrained(prepare)
-        : flushSnapshot('manual', prepare, onSnapshot).then(
-            (): void => undefined
-          );
+        : flushSnapshot(prepare, onSnapshot).then((): void => undefined);
     },
 
     clear(): void {
       deliveryGeneration += 1;
       const cancelledDelivery = deliveryController;
       deliveryController = new AbortController();
-      buffers = createEmptyBuffers();
-      bufferOrder = [];
-      inFlightChunks = createEmptyChunkBuffers();
-      inFlightOrder = [];
-      markUnloadDirty();
+      buffered = [];
+      inFlight = [];
       cancelledDelivery.abort();
       persistBuffers();
     },
@@ -686,26 +465,16 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
       if (retired || intervalId !== undefined) {
         return;
       }
-      intervalId = setInterval(() => {
-        requestFlush('interval');
-      }, config.flushIntervalMs);
+      startInterval();
     },
 
-    stop(): void {
-      if (intervalId !== undefined) {
-        clearInterval(intervalId);
-        intervalId = undefined;
-      }
-    },
+    stop: stopInterval,
 
     retire(): void {
       retired = true;
       deliveryGeneration += 1;
       deliveryController.abort();
-      if (intervalId !== undefined) {
-        clearInterval(intervalId);
-        intervalId = undefined;
-      }
+      stopInterval();
     },
 
     flushUnload(
@@ -714,29 +483,18 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
       if (retired || !config.isOnline()) {
         return;
       }
-      if (lastUnloadFlushVersion === unloadFlushVersion) {
-        return;
+      const unsent = buffered.filter(event => !event.unloadDispatched);
+      for (const event of unsent) {
+        event.unloadDispatched = true;
       }
-
-      const snapshot = createEmptyBuffers();
-      let hadAny = false;
-      for (const ref of bufferOrder) {
-        if (ref.unloadDispatched) {
-          continue;
-        }
-        ref.unloadDispatched = true;
-        hadAny = true;
-        snapshot.get(ref.eventType)!.push(ref.payload);
-      }
-      if (!hadAny) {
-        return;
-      }
-      lastUnloadFlushVersion = unloadFlushVersion;
-      for (const eventType of EVENT_TYPES) {
-        const items = snapshot.get(eventType) ?? [];
-        for (const chunk of chunkArray(items, config.maxBatchSize)) {
-          sendUnload(eventType, chunk);
-        }
+      for (const { eventType, events } of chunkByEndpoint(
+        unsent,
+        config.maxBatchSize
+      )) {
+        sendUnload(
+          eventType,
+          events.map(event => event.payload)
+        );
       }
     },
 
@@ -744,30 +502,17 @@ export function createBatcher(initialConfig: BatcherConfig): BatcherApi {
       updates: Partial<Pick<BatcherConfig, BatcherConfigurableKeys>>
     ): void {
       if (retired) return;
-      config = resolveBatcherConfig({
-        send: config.send,
-        requestFlush: config.requestFlush,
-        flushEventThreshold:
-          updates.flushEventThreshold ?? config.flushEventThreshold,
-        flushIntervalMs: updates.flushIntervalMs ?? config.flushIntervalMs,
-        maxBatchSize: updates.maxBatchSize ?? config.maxBatchSize,
-        persistence:
-          'persistence' in updates ? updates.persistence : config.persistence,
-        isOnline: updates.isOnline ?? config.isOnline,
-      });
+      config = resolveBatcherConfig({ ...config, ...updates });
       if ('persistence' in updates) {
         persistBuffers();
       }
       if (updates.flushIntervalMs !== undefined && intervalId !== undefined) {
-        clearInterval(intervalId);
-        intervalId = undefined;
-        intervalId = setInterval(() => {
-          requestFlush('interval');
-        }, config.flushIntervalMs);
+        stopInterval();
+        startInterval();
       }
       if (
         updates.flushEventThreshold !== undefined &&
-        totalBufferedCount(buffers) >= config.flushEventThreshold
+        buffered.length >= config.flushEventThreshold
       ) {
         requestFlush('threshold');
       }

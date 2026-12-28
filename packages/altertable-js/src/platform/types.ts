@@ -15,18 +15,21 @@ export interface PlatformContext {
 /** `exit` requests synchronous best-effort delivery; `inactive` uses normal delivery. */
 export type PlatformLifecycleEvent = 'active' | 'inactive' | 'online' | 'exit';
 
+/** Fetch options that every delivery transport must honor. */
+export type DeliveryOptions = Pick<
+  RequestInit,
+  'credentials' | 'referrerPolicy'
+>;
+
+export type ExitRequest = { url: string; body: string } & DeliveryOptions;
+
 /** Runtime capabilities, fixed for the lifetime of a client. */
 export interface Platform {
   /**
    * Best-effort transport for runtimes that can deliver while exiting.
    * Forward credentials and referrerPolicy to the transport when supplied.
    */
-  sendOnExit?(
-    request: { url: string; body: string } & Pick<
-      RequestInit,
-      'credentials' | 'referrerPolicy'
-    >
-  ): void;
+  sendOnExit?(request: ExitRequest): void;
   /** Read current runtime values and default event properties. */
   getContext(): PlatformContext;
   isOnline?(): boolean;

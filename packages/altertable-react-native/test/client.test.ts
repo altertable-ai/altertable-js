@@ -710,7 +710,7 @@ it('continues disposal when app state cleanup throws', async () => {
   expect(storageMock.values.get(keys.events)).toContain('Persist On Disposal');
 });
 
-it('still drains retryable failures when explicitly flushed', async () => {
+it('rejects an explicit flush after one failed round and keeps the events', async () => {
   const client = await create();
   await vi.advanceTimersByTimeAsync(0);
   client.track('Explicit Recovery');
@@ -719,9 +719,13 @@ it('still drains retryable failures when explicitly flushed', async () => {
     .mockRejectedValueOnce(new Error('Offline'))
     .mockRejectedValueOnce(new Error('Offline'))
     .mockRejectedValueOnce(new Error('Offline'));
-  const flushing = client.flush();
-  await vi.advanceTimersByTimeAsync(60_000);
+  const flushing = expect(client.flush()).rejects.toThrow('Offline');
+  await vi.advanceTimersByTimeAsync(11_000);
   await flushing;
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(storageMock.values.get(keys.events)).toContain('Explicit Recovery');
+
+  await client.flush();
   expect(fetch).toHaveBeenCalledTimes(5);
   expect(storageMock.values.has(keys.events)).toBe(false);
 });
