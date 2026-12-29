@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.7.0](https://github.com/altertable-ai/altertable-js/compare/altertable-js-v1.6.0...altertable-js-v1.7.0) (2026-12-29)
+
+
+### Features
+
+* **core:** send a stable insert_id so retried events are not counted twice ([#263](https://github.com/altertable-ai/altertable-js/issues/263)) ([0e29d0f](https://github.com/altertable-ai/altertable-js/commit/0e29d0f17d7364eab7d6c10a3c9a5f877db55830))
+* **react-native:** add typed funnels to useAltertable() ([29553fa](https://github.com/altertable-ai/altertable-js/commit/29553fa1ec851f0f9b716a6a014f745345dde951))
+
+
+### Bug Fixes
+
+* prevent lost events and simplify the SDK internals ([#260](https://github.com/altertable-ai/altertable-js/issues/260)) ([7d4b2bf](https://github.com/altertable-ai/altertable-js/commit/7d4b2bf1ef399a74f68c0f21bf19128874381999))
+* print dev warnings in apps' development builds ([29553fa](https://github.com/altertable-ai/altertable-js/commit/29553fa1ec851f0f9b716a6a014f745345dde951))
+
 ## [1.6.0](https://github.com/altertable-ai/altertable-js/compare/altertable-js-v1.5.0...altertable-js-v1.6.0) (2026-11-09)
 
 ### Miscellaneous Chores
