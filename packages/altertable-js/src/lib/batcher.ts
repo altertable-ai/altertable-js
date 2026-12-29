@@ -1,4 +1,5 @@
-import type { EventPayload, EventType } from '../types';
+import type { EventPayload, EventType, ProductPayload } from '../types';
+import { assignInsertId } from './insertId';
 import { invariant } from './invariant';
 import type { StorageApi } from './storage';
 
@@ -148,6 +149,9 @@ function createBufferedEvent(
   };
 }
 
+/** Older SDK versions stored payloads without an `insert_id`. */
+type StoredPayload = EventPayload | ProductPayload;
+
 function readPersistedEvents({
   persistence,
   onFallback,
@@ -160,7 +164,7 @@ function readPersistedEvents({
   try {
     const parsed = JSON.parse(storedValue) as {
       expiresAt?: number;
-      buffers?: Partial<Record<EventType, EventPayload[]>>;
+      buffers?: Partial<Record<EventType, StoredPayload[]>>;
       order?: Array<{ eventType?: unknown; index?: unknown }>;
     };
     if (
@@ -182,7 +186,7 @@ function readPersistedEvents({
         ] as const;
       })
     );
-    const events: BufferedEvent[] = [];
+    const stored: Array<{ eventType: EventType; payload: StoredPayload }> = [];
 
     for (const { eventType, index } of Array.isArray(parsed.order)
       ? parsed.order
@@ -193,17 +197,30 @@ function readPersistedEvents({
       const payload = unplaced.get(eventType)?.get(index);
       if (payload) {
         unplaced.get(eventType)?.delete(index);
-        events.push(createBufferedEvent(eventType, payload));
+        stored.push({ eventType, payload });
       }
     }
     for (const [eventType, payloads] of unplaced) {
       for (const payload of payloads.values()) {
         if (payload) {
-          events.push(createBufferedEvent(eventType, payload));
+          stored.push({ eventType, payload });
         }
       }
     }
 
+    const events = stored.map(({ eventType, payload }) =>
+      createBufferedEvent(
+        eventType,
+        'insert_id' in payload ? payload : assignInsertId(payload)
+      )
+    );
+    // Save new IDs before the first send, so that a send after a restart reuses them.
+    if (stored.some(({ payload }) => !('insert_id' in payload))) {
+      persistence.storage.setItem(
+        persistence.storageKey,
+        serializeEvents(events, persistence.ttlMs)
+      );
+    }
     return events;
   } catch {
     persistence.storage.removeItem(persistence.storageKey);

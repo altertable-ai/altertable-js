@@ -29,12 +29,20 @@ export type AltertableContext = {
   session_id: SessionId;
 };
 
-export type EventPayload =
+/** @internal Product analytics payload before it receives its `insert_id`. */
+export type ProductPayload =
   | TrackPayload
-  | AudienceTrackPayload
   | AdapterTrackPayload
   | IdentifyPayload
   | AliasPayload;
+
+/**
+ * Payload ready to be sent. The API drops a product payload whose `insert_id` it
+ * already stored, so every send of one payload must reuse its ID.
+ */
+export type EventPayload =
+  | (ProductPayload & { insert_id: string })
+  | AudienceTrackPayload;
 
 /** @internal Shared wire context for Altertable and adapter delivery. */
 export type EventContext = {
@@ -70,6 +78,7 @@ export type AudienceTrackPayload = Pick<
   distinct_id?: never;
   anonymous_id?: never;
   session_id?: never;
+  insert_id?: never;
 };
 
 /**

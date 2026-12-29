@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDebugLogger } from '../src/lib/debugLogger';
 import type {
+  AdapterTrackPayload,
   AliasPayload,
-  EventPayload,
   IdentifyPayload,
   TrackPayload,
 } from '../src/types';
@@ -195,7 +195,7 @@ describe('Logger', () => {
 
     it('handles undefined session_id', () => {
       const logger = createDebugLogger('TestLogger');
-      const payloadWithoutSession: EventPayload = {
+      const payloadWithoutSession: AdapterTrackPayload = {
         ...mockEventPayload,
         session_id: undefined,
       };
@@ -291,7 +291,7 @@ describe('Logger', () => {
 
     it('logs pageview event with Page badge and URL as title', () => {
       const logger = createDebugLogger('TestLogger');
-      const pageviewPayload: EventPayload = {
+      const pageviewPayload: TrackPayload = {
         ...mockEventPayload,
         event: '$pageview',
         properties: {

@@ -1,10 +1,13 @@
 import { expect, type Mock } from 'vitest';
 
 import { isRecord } from '../../packages/altertable-js/src/lib/isRecord';
-import type { EventPayload } from '../../packages/altertable-js/src/types';
+import type {
+  AudienceTrackPayload,
+  ProductPayload,
+} from '../../packages/altertable-js/src/types';
 
 export type RequestOptions = Partial<{
-  payload: EventPayload;
+  payload: ProductPayload | AudienceTrackPayload;
   apiKey: string;
   baseUrl: string;
   callCount: number;

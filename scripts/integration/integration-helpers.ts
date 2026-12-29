@@ -1,7 +1,7 @@
 import type {
   AliasPayload,
-  EventPayload,
   IdentifyPayload,
+  ProductPayload,
   TrackPayload,
 } from '../../packages/altertable-js/src/types';
 
@@ -24,34 +24,34 @@ export const BURST_FLUSH_INTERVAL_MS = 30_000;
 export type CapturedRequest = {
   path: string;
   searchParams: URLSearchParams;
-  payload: EventPayload[];
+  payload: ProductPayload[];
   status: number | undefined;
 };
 
-export function isTrackPayload(row: EventPayload): row is TrackPayload {
+export function isTrackPayload(row: ProductPayload): row is TrackPayload {
   return 'event' in row;
 }
 
-function isIdentifyPayload(row: EventPayload): row is IdentifyPayload {
+function isIdentifyPayload(row: ProductPayload): row is IdentifyPayload {
   return 'traits' in row && !('event' in row);
 }
 
-function isAliasPayload(row: EventPayload): row is AliasPayload {
+function isAliasPayload(row: ProductPayload): row is AliasPayload {
   return 'new_user_id' in row;
 }
 
-function parseEventPayloads(bodyText: string): EventPayload[] {
+function parseEventPayloads(bodyText: string): ProductPayload[] {
   const parsed: unknown = JSON.parse(bodyText);
   if (Array.isArray(parsed)) {
-    return parsed as EventPayload[];
+    return parsed as ProductPayload[];
   }
-  return [parsed as EventPayload];
+  return [parsed as ProductPayload];
 }
 
 export function eventsOnPath(
   captureList: CapturedRequest[],
   requestPath: string
-): EventPayload[] {
+): ProductPayload[] {
   return captureList
     .filter(entry => entry.path === requestPath)
     .flatMap(entry => entry.payload);

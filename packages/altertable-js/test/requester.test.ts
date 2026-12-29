@@ -12,8 +12,9 @@ import { EventPayload, IdentifyPayload, TrackPayload } from '../src/types';
 
 function createTrackEventPayload(
   overrides: Partial<TrackPayload> = {}
-): TrackPayload {
+): TrackPayload & { insert_id: string } {
   return {
+    insert_id: 'insert-1',
     event: 'Event Tracked',
     timestamp: new Date().toISOString(),
     properties: {},
@@ -27,8 +28,9 @@ function createTrackEventPayload(
 
 function createIdentifyEventPayload(
   overrides: Partial<IdentifyPayload> = {}
-): IdentifyPayload {
+): IdentifyPayload & { insert_id: string } {
   return {
+    insert_id: 'insert-1',
     traits: { email: 'test@example.com' },
     device_id: 'device-0197d9df-3c3b-734e-96dd-dfda52b0167c',
     distinct_id: 'u_01jzcxxwcgfzztabq1e3dk1y8q',

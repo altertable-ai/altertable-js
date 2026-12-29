@@ -87,7 +87,7 @@ updates assumption.
 
 ## Pinned analytics spec checks
 
-The integration suite loads the v0.14.0 audience,
+The integration suite loads the v0.15.0 audience,
 URL-reduction and environment-deprecation fixtures from that pin and exercises
 the built public client against an ephemeral loopback HTTP server. It needs no
 mock API. Run it alone with

@@ -55,6 +55,7 @@ function expectNoIdentity(payload: TrackPayload | AudienceTrackPayload) {
     'anonymous_id',
     'device_id',
     'session_id',
+    'insert_id',
   ]) {
     expect(payload).not.toHaveProperty(field);
   }

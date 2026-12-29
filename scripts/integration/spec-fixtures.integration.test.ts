@@ -140,9 +140,15 @@ it.each(['product', 'audience'] as const)(
     expect(payload.timestamp).toBe(environment.output.payload.timestamp);
     if (mode === 'product') {
       expect(payload.distinct_id).toBe(environment.output.payload.distinct_id);
+      // The SDK owns the ID, so a transform cannot supply the fixture's.
+      expect(payload.insert_id).toMatch(
+        /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/
+      );
+      expect(payload.insert_id).not.toBe(input.insert_id);
     } else {
       expect(payload).toHaveProperty('mode', 'audience');
       expect(payload).not.toHaveProperty('distinct_id');
+      expect(payload).not.toHaveProperty('insert_id');
     }
     expect(input).toEqual(environment.input);
   }
@@ -170,6 +176,7 @@ it.each([200, 307, 503])(
           'anonymous_id',
           'device_id',
           'session_id',
+          'insert_id',
         ]) {
           expect(payload).not.toHaveProperty(key);
         }
