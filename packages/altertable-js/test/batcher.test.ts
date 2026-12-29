@@ -14,6 +14,7 @@ function createTrackPayload(timestamp: string): EventPayload {
     distinct_id: 'u_01jzcxxwcgfzztabq1e3dk1y8q',
     anonymous_id: 'anonymous-0197d9df-3c3b-734e-96dd-dfda52b0167c',
     session_id: 'session-0197d9df-4e77-72cb-bf0a-e35b3f1f5425',
+    insert_id: timestamp,
   };
 }
 
@@ -59,6 +60,7 @@ describe('createBatcher', () => {
 
     batcher.add('track', createTrackPayload('t1'));
     batcher.add('identify', {
+      insert_id: 'insert-1',
       environment: 'test',
       device_id: 'device-0197d9df-3c3b-734e-96dd-dfda52b0167c',
       distinct_id: 'u_01jzcxxwcgfzztabq1e3dk1y8q',
@@ -68,6 +70,7 @@ describe('createBatcher', () => {
     expect(send).not.toHaveBeenCalled();
 
     batcher.add('alias', {
+      insert_id: 'insert-1',
       environment: 'test',
       device_id: 'device-0197d9df-3c3b-734e-96dd-dfda52b0167c',
       distinct_id: 'u_01jzcxxwcgfzztabq1e3dk1y8q',
@@ -139,6 +142,7 @@ describe('createBatcher', () => {
     });
 
     const identifyPayload = {
+      insert_id: 'insert-1',
       environment: 'test',
       device_id: 'device-0197d9df-3c3b-734e-96dd-dfda52b0167c' as const,
       distinct_id: 'u_01jzcxxwcgfzztabq1e3dk1y8q',
@@ -147,7 +151,7 @@ describe('createBatcher', () => {
     };
 
     batcher.add('track', createTrackPayload('t1'));
-    batcher.add('identify', identifyPayload as EventPayload);
+    batcher.add('identify', identifyPayload);
 
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     const types = send.mock.calls.map(call => call[0] as EventType);
@@ -690,6 +694,7 @@ describe('createBatcher', () => {
     });
 
     batcher.add('identify', {
+      insert_id: 'insert-1',
       environment: 'test',
       device_id: 'device-0197d9df-3c3b-734e-96dd-dfda52b0167c',
       distinct_id: 'old-identify',
@@ -721,6 +726,7 @@ describe('createBatcher', () => {
     });
 
     firstBatcher.add('identify', {
+      insert_id: 'insert-1',
       environment: 'test',
       device_id: 'device-0197d9df-3c3b-734e-96dd-dfda52b0167c',
       distinct_id: 'old-identify',
@@ -816,6 +822,7 @@ describe('createBatcher', () => {
     });
 
     firstBatcher.add('identify', {
+      insert_id: 'insert-1',
       environment: 'test',
       device_id: 'device-0197d9df-3c3b-734e-96dd-dfda52b0167c',
       distinct_id: 'old-identify',

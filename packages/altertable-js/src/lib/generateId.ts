@@ -1,13 +1,16 @@
 export function generateId<T extends string>(prefix: T): `${T}-${string}` {
-  if (
-    typeof globalThis.crypto !== 'undefined' &&
-    typeof globalThis.crypto.randomUUID === 'function'
-  ) {
-    try {
-      return `${prefix}-${crypto.randomUUID()}`;
-    } catch {
-      // Continue with Math.random() fallback.
-    }
+  return `${prefix}-${generateUuid()}`;
+}
+
+export function generateUuid(): string {
+  try {
+    return globalThis.crypto.randomUUID();
+  } catch {
+    // Missing in React Native and on insecure pages, or blocked by the platform.
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, digit =>
+      digit === 'y'
+        ? (8 + Math.floor(Math.random() * 4)).toString(16)
+        : Math.floor(Math.random() * 16).toString(16)
+    );
   }
-  return `${prefix}-${Math.random().toString(36).substring(2)}`;
 }

@@ -30,6 +30,7 @@ import {
   isRetryableHttpDeliveryError,
 } from './lib/error';
 import { getLegacyStorageKeys, getStorageKeys } from './lib/getStorageKeys';
+import { assignInsertId } from './lib/insertId';
 import { invariant } from './lib/invariant';
 import { parseUrl } from './lib/parseUrl';
 import { Queue } from './lib/queue';
@@ -57,6 +58,7 @@ import {
   EventProperties,
   EventType,
   IdentifyPayload,
+  ProductPayload,
   SessionId,
   TrackPayload,
   TrackingMode,
@@ -1279,10 +1281,11 @@ export class Altertable {
     };
   }
 
-  private _processEvent<TPayload extends EventPayload>(
+  private _processEvent(
     eventType: EventType,
-    payload: TPayload
+    captured: ProductPayload | AudienceTrackPayload
   ) {
+    const payload = assignInsertId(captured);
     const trackingConsent = this._sessionManager.getTrackingConsent();
 
     switch (trackingConsent) {

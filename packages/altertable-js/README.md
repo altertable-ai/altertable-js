@@ -49,6 +49,7 @@ altertable.alias('new_user_id-019aca6a-1e42-71af-81a0-1e14bbe2ccbd');
 - **Automatic page view tracking** – Captures page views automatically
 - **Session management** – Handles anonymous and session IDs automatically
 - **Offline delivery** – Persists unsent events and retries when the browser comes back online
+- **No duplicates on retry** – In product mode, sends a stable ID with each event, so the API drops an event it already stored within the last 7 days
 - **Event queuing** – Queues events when consent is pending
 - **Privacy compliance** – Built-in tracking consent management
 - **Multiple storage options** – localStorage, cookies, or both
